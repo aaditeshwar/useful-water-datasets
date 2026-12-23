@@ -60,6 +60,30 @@ Each script prints what it does and what it wrote; `--help` lists its options.
 
 ## Datasets
 
+See [DATASETS.md](DATASETS.md) for each dataset's source, licence, update cadence and both of its forms. In short:
+
 | Folder | Dataset |
 |---|---|
-| `derived/mws_connectivity` | MWS drainage graph from CoRE's single-flow catchment raster (replaces `mws_connectivity`) |
+| `derived/mws_connectivity` | MWS drainage graph from CoRE's single-flow catchment raster; replaces `mws_connectivity` |
+| `static/dams_gdw` | Global Dam Watch dams, placed on the graph; dams and regulation per MWS |
+| `static/chuphal_mishra` | Reconstructed streamflow 1951-2021 (conversion pending inspection of the files) |
+| `static/thickness_glofas` | Soil, regolith and sediment thickness; GloFAS groundwater parameters |
+| `static/paddy`, `static/sugarcane` | Paddy (2015, 2024) and sugarcane areas per MWS |
+| `static/mi6` | 6th Minor Irrigation Census, per village and MWS |
+| `static/cgwb` | CGWB groundwater resources per block, per MWS and year |
+| `dynamic/cwc_discharge` | CWC daily discharge, baseflow, and gauge regulation |
+| `dynamic/grrr` | Google's GRRR modelled flow, for ungauged rivers |
+| `dynamic/jaldoot` | Jaldoot May and October well levels |
+| `derived/drainage_lines` | (planned) a repaired drainage-line layer |
+
+## Order of runs
+
+The graph comes first. Dams use it, and CWC and GRRR use both the graph and the dams.
+
+```
+derived/mws_connectivity/build.py
+static/dams_gdw/{fetch,standardise,to_core}.py
+dynamic/cwc_discharge/{fetch,standardise,to_core}.py
+dynamic/grrr/{fetch,standardise,to_core}.py      (fetch with .venv-grrr)
+the rest in any order
+```
