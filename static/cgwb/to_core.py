@@ -80,9 +80,14 @@ def join_parsed(b, parsed, y):
     b["k_unit"] = b[uc].map(norm) if uc else ""
     b["k_dist"] = b[dc].map(norm) if dc else ""
     vals = ["rech_rain", "rech_other"] + [c for c in PARSED if c in p]
+    print(f"    keys, layer: state {sorted(b.k_state.unique())[:6]} unit {list(b.k_unit.head(4))}", flush=True)
+    print(f"    keys, parsed: state {sorted(p.k_state.unique())[:6]} unit {list(p.k_unit.head(4))}", flush=True)
+    states = set(p.k_state)
     out = []
     for i, r in b.iterrows():
-        cand = p[p.k_state == r.k_state] if r.k_state else p
+        # the report's state (from its file name) and the layer's state may be spelt differently: without a match on
+        # state, look in every state (unit names, with the district, are then the key)
+        cand = p[p.k_state == r.k_state] if r.k_state in states else p
         hit = cand[cand.k_unit == r.k_unit]
         if len(hit) > 1 and r.k_dist:
             hit = hit[hit.k_dist == r.k_dist] if (hit.k_dist == r.k_dist).any() else hit
