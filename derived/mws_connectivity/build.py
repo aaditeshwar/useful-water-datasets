@@ -18,10 +18,9 @@ Steps (each can be run alone with --step; outputs of a step are reused by the ne
            artefact) or "off_mws" (outside every MWS: the sea or a border); one that runs 5,000 cells (about 150 km)
            without meeting an MWS ends as "off_mws" too.
   graph    Pits get CoRE's connectivity layer's downstream MWS where it has one and it closes no loop (the raster
-           stops accumulating at some big confluences, e.g. on the Ganga plain); pits on rivers above 1,000 km2 still
-           left are linked to the MWS within 25 km that carries the most water, is not upstream of the pit, carries
-           at least a fifth of its drainage and lies lower on the Copernicus 30 m DEM; source = raster_walk,
-           core_fallback or dem_bridge.
+           stops accumulating at some big confluences, e.g. on the Ganga plain); with --dem-bridge (experimental, off by
+           default: it misrouted basin 20 and did not reach the big Ganga pits) pits on rivers above 1,000 km2 are
+           linked to a lower, larger MWS within 25 km; source = raster_walk, core_fallback or dem_bridge.
            Accumulate MWS areas down the graph (drainage_km2_graph), convert raster values to km2 with the scale
            found on headwater MWS (outlet value / own area; the raster is in hectares, about 100 per km2), list each
            MWS's direct upstream MWS, compare with CoRE's connectivity layer, and write the outputs.
@@ -251,6 +250,7 @@ os.environ.setdefault("GDAL_HTTP_TIMEOUT", "30")
 os.environ.setdefault("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
 os.environ.setdefault("CPL_VSIL_CURL_ALLOWED_EXTENSIONS", ".tif")
 COP = "/vsicurl/https://copernicus-dem-30m.s3.amazonaws.com/{t}/{t}.tif"  # Copernicus GLO-30, public, no key
+DEM_BRIDGE = False  # off: on 2026-12-24 it bridged none of the big Ganga pits and misrouted basin 20 (see summary)
 BRIDGE_KM = 25.0
 BRIDGE_MIN_KM2 = 1000.0
 
@@ -355,7 +355,7 @@ def step_graph(g, todo, o, w, root, out, crs, write_store=True):
     w["downstream"] = w.uid.map(down)
     w.loc[(w.end == "pit") & (w.downstream != ""), ["source", "end"]] = ["core_fallback", "mws"]
     log(f"pits linked by CoRE's connectivity layer: {n_fb}; skipped (would close a loop): {n_loop}")
-    bridged = dem_bridges(w, o, down, reaches)
+    bridged = dem_bridges(w, o, down, reaches) if DEM_BRIDGE else {}
     for u, v in bridged.items():
         down[u] = v
     w["downstream"] = w.uid.map(down)
@@ -469,8 +469,11 @@ def main():
     ap.add_argument("--step", choices=["all", "outlets", "walk", "graph"], default="all")
     ap.add_argument("--workers", type=int, default=settings.WORKERS)
     ap.add_argument("--no-store", action="store_true", help="skip writing the CoRE store form")
+    ap.add_argument("--dem-bridge", action="store_true", help="experimental: DEM bridges at large-river pits")
     a = ap.parse_args()
     root = Path(a.root)
+    global DEM_BRIDGE
+    DEM_BRIDGE = a.dem_bridge
     out = settings.asset_dir("mws_connectivity" + (f"_basin_{a.basin}" if a.basin else ""))
     files = sorted((root / settings.CATCHMENT_RASTER_DIR).glob("*.tif"))
     log(f"catchment raster: {len(files)} tiles; output {out}")
