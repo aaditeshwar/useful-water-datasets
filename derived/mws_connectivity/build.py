@@ -17,7 +17,9 @@ Steps (each can be run alone with --step; outputs of a step are reused by the ne
            no loops. A path that finds no higher cell ends as "pit" (inside an MWS: closed basin or reservoir
            artefact) or "off_mws" (outside every MWS: the sea or a border); one that runs 5,000 cells (about 150 km)
            without meeting an MWS ends as "off_mws" too.
-  graph    Accumulate MWS areas down the graph (drainage_km2_graph), convert raster values to km2 with the scale
+  graph    Pits get CoRE's connectivity layer's downstream MWS where it has one and it closes no loop (the raster
+           stops accumulating at some big confluences, e.g. on the Ganga plain); source = raster_walk or core_fallback.
+           Accumulate MWS areas down the graph (drainage_km2_graph), convert raster values to km2 with the scale
            found on headwater MWS (outlet value / own area; the raster is in hectares, about 100 per km2), list each
            MWS's direct upstream MWS, compare with CoRE's connectivity layer, and write the outputs.
 
@@ -243,7 +245,38 @@ def step_graph(g, todo, o, w, root, out, crs, write_store=True):
     import geopandas as gpd
 
     area = dict(zip(g.uid, g.area_in_ha / 100))
+    w = w.copy()
+    w["source"] = np.where(w.downstream != "", "raster_walk", "")
     down = dict(zip(w.uid, w.downstream))
+    # CoRE's raster stops accumulating at some big confluences (the Ganga plain: the main stem below Prayagraj
+    # carries less than the Chambal above it), so no "cell carrying more water" exists downstream of those pits.
+    # There, and only there, take CoRE's connectivity layer's downstream MWS, if it does not close a loop.
+    cf = root / settings.CORE_CONNECTIVITY
+    core_down = {}
+    if cf.exists():
+        cv = pyogrio.read_dataframe(cf, columns=["uid", "downstream"], read_geometry=False)
+        core_down = dict(zip(cv.uid.astype(str), cv.downstream.astype(str)))
+
+    def reaches(x, target):
+        seen = set()
+        while x and x not in seen:
+            if x == target:
+                return True
+            seen.add(x)
+            x = down.get(x, "")
+        return False
+    n_fb = n_loop = 0
+    for u in w.uid[(w.end == "pit")]:
+        v = core_down.get(u, "")
+        if v and v != u and v in down:
+            if reaches(v, u):
+                n_loop += 1
+                continue
+            down[u] = v
+            n_fb += 1
+    w["downstream"] = w.uid.map(down)
+    w.loc[(w.end == "pit") & (w.downstream != ""), ["source", "end"]] = ["core_fallback", "mws"]
+    log(f"pits linked by CoRE's connectivity layer: {n_fb}; skipped (would close a loop): {n_loop}")
     nodes = set(down) | set(v for v in down.values() if v)
     indeg = defaultdict(int)
     for u, v in down.items():
@@ -287,11 +320,11 @@ def step_graph(g, todo, o, w, root, out, crs, write_store=True):
         cv["uid"] = cv.uid.astype(str)
         cv["downstream"] = cv.downstream.astype(str)
         G["core_downstream"] = G.uid.map(dict(zip(cv.uid, cv.downstream))).fillna("")
-        both = (G.core_downstream.isin(nodes)) & (G.downstream != "")
+        both = (G.core_downstream.isin(nodes)) & (G.downstream != "") & (G.source == "raster_walk")
         G["agree_core"] = np.where(both, G.core_downstream == G.downstream, np.nan)
         agree_txt = (f"agreement with CoRE's connectivity layer where both name a downstream MWS: "
                      f"{np.nanmean(G.agree_core.astype(float)):.3f} of {int(both.sum())}")
-    cols = ["uid", "downstream", "upstream", "end", "n_upstream_all", "outlet_lon", "outlet_lat", "area_km2",
+    cols = ["uid", "downstream", "source", "upstream", "end", "n_upstream_all", "outlet_lon", "outlet_lat", "area_km2",
             "drainage_km2_raster", "drainage_km2_graph", "ratio", "steps", "gap_cells", "jump_cells", "end_lon", "end_lat",
             "bacode", "sbcode"] + [c for c in ("core_downstream", "agree_core") if c in G]
     G[cols].to_parquet(out / "mws_connectivity.parquet", index=False)
@@ -308,6 +341,7 @@ def step_graph(g, todo, o, w, root, out, crs, write_store=True):
     rb = big.ratio
     L = [f"MWS routed: {len(G)} (of {len(todo)} asked); accumulation reached {done} of {len(nodes)} nodes "
          f"(a shortfall would mean a loop)",
+         f"links: {G.source.value_counts().to_dict()} (core_fallback: pits linked by CoRE's connectivity layer)",
          f"ends: {G.end.value_counts().to_dict()}",
          f"raster scale: median outlet value / own area over {len(head)} headwater MWS = {scale:.4g} per km2 "
          f"(10th-90th pct of the ratio {np.percentile(head.outlet_value / head.area_km2, [10, 90]).round(1).tolist()})",
@@ -333,12 +367,14 @@ def step_graph(g, todo, o, w, root, out, crs, write_store=True):
     if write_store:
         s = G.rename(columns={"uid": "mws_id", "downstream": "downstream_mws"})
         s["upstream_mws"] = s.upstream.map(json.dumps)
-        s = s[["mws_id", "downstream_mws", "upstream_mws", "end", "n_upstream_all", "outlet_lon", "outlet_lat",
+        s = s[["mws_id", "downstream_mws", "source", "upstream_mws", "end", "n_upstream_all", "outlet_lon", "outlet_lat",
                "drainage_km2_raster", "drainage_km2_graph"]]
         store.write_dataset(s, "mws", "static", "mwsnet", "mws_connectivity (useful-water-datasets, raster walk)",
                             units={"drainage_km2_raster": "km2", "drainage_km2_graph": "km2",
                                    "outlet_lon": "degree", "outlet_lat": "degree"},
                             notes={"upstream_mws": "JSON list of direct upstream MWS",
+                                   "source": "raster_walk, or core_fallback where the raster's flow path stops "
+                                             "(CoRE's connectivity layer's downstream)",
                                    "end": "mws: has a downstream MWS; pit; off_mws (sea or border); no_raster",
                                    "n_upstream_all": "count of all MWS upstream"}, log=log)
 
