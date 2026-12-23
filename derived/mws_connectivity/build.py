@@ -18,7 +18,10 @@ Steps (each can be run alone with --step; outputs of a step are reused by the ne
            artefact) or "off_mws" (outside every MWS: the sea or a border); one that runs 5,000 cells (about 150 km)
            without meeting an MWS ends as "off_mws" too.
   graph    Pits get CoRE's connectivity layer's downstream MWS where it has one and it closes no loop (the raster
-           stops accumulating at some big confluences, e.g. on the Ganga plain); source = raster_walk or core_fallback.
+           stops accumulating at some big confluences, e.g. on the Ganga plain); pits on rivers above 1,000 km2 still
+           left are linked to the MWS within 25 km that carries the most water, is not upstream of the pit, carries
+           at least a fifth of its drainage and lies lower on the Copernicus 30 m DEM; source = raster_walk,
+           core_fallback or dem_bridge.
            Accumulate MWS areas down the graph (drainage_km2_graph), convert raster values to km2 with the scale
            found on headwater MWS (outlet value / own area; the raster is in hectares, about 100 per km2), list each
            MWS's direct upstream MWS, compare with CoRE's connectivity layer, and write the outputs.
@@ -40,6 +43,8 @@ Outputs (OUT_DIR):
 """
 import argparse
 import json
+import math
+import os
 import sqlite3
 import sys
 import time
@@ -51,6 +56,7 @@ import numpy as np
 import pandas as pd
 import pyogrio
 import shapely
+from scipy.spatial import cKDTree
 from rasterio.features import geometry_mask, rasterize
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -240,6 +246,78 @@ def step_walk(g, todo, o, files, out, workers):
     return w
 
 
+# ------------------------------------------------------------------ bridges over raster breaks
+os.environ.setdefault("GDAL_HTTP_TIMEOUT", "30")
+os.environ.setdefault("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
+os.environ.setdefault("CPL_VSIL_CURL_ALLOWED_EXTENSIONS", ".tif")
+COP = "/vsicurl/https://copernicus-dem-30m.s3.amazonaws.com/{t}/{t}.tif"  # Copernicus GLO-30, public, no key
+BRIDGE_KM = 25.0
+BRIDGE_MIN_KM2 = 1000.0
+
+
+def cop_tile(lon, lat):
+    la, lo = math.floor(lat), math.floor(lon)
+    return (f"Copernicus_DSM_COG_10_{'N' if la >= 0 else 'S'}{abs(la):02d}_00_"
+            f"{'E' if lo >= 0 else 'W'}{abs(lo):03d}_00_DEM")
+
+
+def river_level(lon, lat, half=4):
+    """Lowest elevation (m) in a 9 x 9 window of Copernicus GLO-30 around a point: the river surface near an
+    outlet (the DSM's lowest cells along a channel), NaN if the tile cannot be read."""
+    import rasterio
+    from rasterio.windows import Window
+    try:
+        with rasterio.open(COP.format(t=cop_tile(lon, lat))) as ds:
+            r, c = ds.index(lon, lat)
+            a = ds.read(1, window=Window(c - half, r - half, 2 * half + 1, 2 * half + 1), boundless=True,
+                        fill_value=np.nan).astype(float)
+            a[a <= -1000] = np.nan
+            return float(np.nanmin(a)) if np.isfinite(a).any() else np.nan
+    except Exception:  # noqa: BLE001 - a tile that cannot be read leaves the pit as it is
+        return np.nan
+
+
+def dem_bridges(w, o, down, reaches):
+    """Pits on rivers above BRIDGE_MIN_KM2 that neither the walk nor CoRE's layer could continue: link each to
+    the MWS within BRIDGE_KM whose outlet carries the most water among those that are not upstream of the pit,
+    carry at least a fifth of the pit's drainage, and lie lower on the Copernicus DEM (river level at the outlet).
+    Loop-checked. Returns {pit uid: downstream uid}."""
+    oo = o.set_index("uid")
+    val = oo.outlet_value
+    pits = w[(w.end == "pit") & (w.downstream == "")].uid
+    pits = [u for u in pits if u in val.index and val[u] > BRIDGE_MIN_KM2 * 100]  # raster in hectares
+    if not pits:
+        return {}
+    xy = oo[["outlet_lon", "outlet_lat"]].dropna()
+    lat0 = float(np.nanmedian(xy.outlet_lat))
+    kx, ky = 111.32 * math.cos(math.radians(lat0)), 110.57
+    tree = cKDTree(np.c_[xy.outlet_lon.values * kx, xy.outlet_lat.values * ky])
+    ids = xy.index.values
+    out, n_dem = {}, 0
+    for u in sorted(pits, key=lambda x: -val[x]):
+        x, y = oo.at[u, "outlet_lon"], oo.at[u, "outlet_lat"]
+        kxu = 111.32 * math.cos(math.radians(y))
+        cand = [ids[i] for i in tree.query_ball_point([x * kx, y * ky], BRIDGE_KM * kx / kxu)]
+        cand = [v for v in cand if v != u and val.get(v, 0) >= 0.2 * val[u] and not reaches(v, u)]
+        if not cand:
+            continue
+        z0 = river_level(x, y)
+        n_dem += 1
+        ok = []
+        for v in sorted(cand, key=lambda v: -val[v])[:12]:
+            z = river_level(oo.at[v, "outlet_lon"], oo.at[v, "outlet_lat"])
+            n_dem += 1
+            if np.isfinite(z0) and np.isfinite(z) and z < z0:
+                ok.append(v)
+        if ok:
+            v = max(ok, key=lambda v: val[v])
+            down[u] = v  # so later pits see this link in their loop checks
+            out[u] = v
+    log(f"DEM bridges at large-river pits: {len(out)} of {len(pits)} pits above {BRIDGE_MIN_KM2:.0f} km2 "
+        f"({n_dem} DEM reads)")
+    return out
+
+
 # ------------------------------------------------------------------ graph
 def step_graph(g, todo, o, w, root, out, crs, write_store=True):
     import geopandas as gpd
@@ -277,6 +355,11 @@ def step_graph(g, todo, o, w, root, out, crs, write_store=True):
     w["downstream"] = w.uid.map(down)
     w.loc[(w.end == "pit") & (w.downstream != ""), ["source", "end"]] = ["core_fallback", "mws"]
     log(f"pits linked by CoRE's connectivity layer: {n_fb}; skipped (would close a loop): {n_loop}")
+    bridged = dem_bridges(w, o, down, reaches)
+    for u, v in bridged.items():
+        down[u] = v
+    w["downstream"] = w.uid.map(down)
+    w.loc[w.uid.isin(bridged), ["source", "end"]] = ["dem_bridge", "mws"]
     nodes = set(down) | set(v for v in down.values() if v)
     indeg = defaultdict(int)
     for u, v in down.items():
