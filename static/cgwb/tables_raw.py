@@ -43,6 +43,9 @@ def candidate_pages(path):
 
 def main():
     OUT.parent.mkdir(parents=True, exist_ok=True)
+    if not list(SR.glob("*/*.pdf")):
+        sys.exit(f"no state report PDFs under {SR} (fetch.py unpacks them; on a machine without them, to_core.py "
+                 f"can use an already parsed cgwb_block_resources.csv from DATA_DIR/processed)")
     n_tab = 0
     with open(OUT, "w") as out:
         for f in sorted(SR.glob("*/*.pdf")):

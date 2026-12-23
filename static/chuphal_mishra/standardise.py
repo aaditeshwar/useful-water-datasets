@@ -131,7 +131,7 @@ def convert(skip_daily):
     if skip_daily:
         return
     nd = next(n for n in zipfile.ZipFile(zd).namelist() if "daily-streamflow" in n)
-    ds = xr.open_dataset(unpack(zd, nd), chunks={}, decode_times=False)
+    ds = xr.open_dataset(unpack(zd, nd), decode_times=False)  # lazy without dask; one year is read at a time
     name, tdim, rdim = flow_var(ds)
     _, ids = reach_ids(ds, rdim)
     check_ids(ids, g)

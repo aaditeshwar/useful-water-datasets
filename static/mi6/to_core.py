@@ -90,7 +90,12 @@ def main():
     ap.add_argument("--villages", default=str(settings.RAW / "core_stack" / "villages"))
     a = ap.parse_args()
     V = Path(a.villages)
-    u = pd.read_csv(P / "mi6_village_irrigation.csv.gz", low_memory=False)
+    src_u = P / "mi6_village_irrigation.csv.gz"
+    if not src_u.exists():  # built earlier elsewhere (groundwater-modelling keeps it in data/processed)
+        src_u = settings.DATA_DIR / "processed" / "mi6_village_irrigation.csv.gz"
+    print(f"census villages from {src_u}")
+    P.mkdir(parents=True, exist_ok=True)
+    u = pd.read_csv(src_u, low_memory=False)
     u = u[u.in_schedule == 1].reset_index(drop=True)
     u["key"] = u.index
     xw, mws = [], []

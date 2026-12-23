@@ -102,8 +102,10 @@ def main():
     a = ap.parse_args()
     out = settings.asset_dir("cgwb")
     pf = out / "cgwb_block_resources.csv"
+    if not pf.exists():  # parsed earlier elsewhere (groundwater-modelling keeps it in data/processed)
+        pf = settings.DATA_DIR / "processed" / "cgwb_block_resources.csv"
     parsed = pd.read_csv(pf) if pf.exists() else pd.DataFrame(columns=["year", "state", "district", "unit"])
-    log(f"parsed report rows: {len(parsed)}")
+    log(f"parsed report rows: {len(parsed)} from {pf if pf.exists() else 'nowhere (layer values only)'}")
     mws = pyogrio.read_dataframe(settings.CORE_ROOT / settings.MWS_FGB, columns=["uid"])
     mws["uid"] = mws.uid.astype(str)
     mws = mws.to_crs(EA)
