@@ -1,0 +1,35 @@
+st,state,lus_nia_kha_2017_18,lus_gia_kha_2017_18
+AP,Andhra Pradesh,2763,3730
+AR,Arunachal Pradesh,55,56
+AS,Assam,357,483
+BH,Bihar,3105,5414
+CG,Chhattisgarh,1506,1838
+DL,NCT of Delhi,22,37
+GA,Goa,17,35
+GJ,Gujarat,4233,6278
+HR,Haryana,3261,5993
+HP,Himachal Pradesh,110,203
+JK,Jammu and Kashmir,332,501
+JH,Jharkhand,231,247
+KR,Karnataka,3155,3639
+KL,Kerala,392,540
+MP,Madhya Pradesh,10557,11385
+MH,Maharashtra,3169,4692
+MN,Manipur,73,73
+MG,Meghalaya,100,140
+MZ,Mizoram,16,29
+NL,Nagaland,116,123
+OD,Odisha,970,1151
+PD,Puducherry,13,22
+PJ,Punjab,4122,7661
+RJ,Rajasthan,7985,10604
+SK,Sikkim,15,15
+TN,Tamil Nadu,2627,3278
+TL,Telangana,2324,3172
+TR,Tripura,80,117
+UP,Uttar Pradesh,14332,21596
+UK,Uttarakhand,329,543
+WB,West Bengal,3107,6481
+# Source: Land Use Statistics at a Glance (MoA&FW), via RBI Handbook of Statistics on Indian States,
+# Table 49 (net irrigated area, rbi.org.in/Scripts/PublicationsView.aspx?id=20708) and Table 48 (gross
+# irrigated area, id=20707), thousand hectares, 2017-18. Read 18 Dec 2026.
