@@ -168,7 +168,7 @@ the tehsils we fetched; the CoRE team can produce them for every tehsil from its
 **Store.** `mws/annual` (assessment year), alias `cgwb`. Each figure is mm over the block, area-weighted where an MWS
 straddles blocks:
 - `recharge_mm`, `rech_rain_mm`, `rech_other_mm`, `natural_discharge_mm`, `extractable_mm`;
-- `extraction_irr_mm`, `extraction_dom_mm`, `extraction_ind_mm`, `extraction_total_mm`;
+- `extraction_irr_mm`, `extraction_dom_mm`, `extraction_ind_mm`, `extraction_dom_ind_mm` (domestic + industrial, as the block layer gives it), `extraction_total_mm`;
 - `soge_pct`, `blocks`, `n_blocks`, `block_cover`.
 
 **Notes.** This extends CoRE's `soge_vector`, which keeps only the stage and its class. Values come from the layer

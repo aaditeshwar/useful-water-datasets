@@ -14,7 +14,8 @@ where an MWS straddles blocks (EPSG:6933 overlay of all MWS with all blocks).
 Output: out/assets/cgwb/mws_cgwb_blocks_<year>.parquet (uid, block_idx, intersect_ha), blocks_<year>.parquet
         (block attributes + parsed values + match), out/assets/cgwb/mws_cgwb.parquet
         store mws/annual, alias cgwb: recharge_mm, rech_rain_mm, rech_other_mm, natural_discharge_mm, extractable_mm,
-        extraction_irr_mm, extraction_dom_mm, extraction_ind_mm, extraction_total_mm, soge_pct, blocks, n_blocks,
+        extraction_irr_mm, extraction_dom_mm, extraction_ind_mm, extraction_dom_ind_mm, extraction_total_mm, soge_pct,
+        blocks, n_blocks,
         block_cover (share of the MWS inside a block)
 """
 import argparse
@@ -34,13 +35,15 @@ from common import settings, store  # noqa: E402
 
 EA = "EPSG:6933"
 LAYER = {"agwd_irr": "extraction_irr", "agwd_tot": "extraction_total", "ar_gwr_tot": "total_recharge",
-         "na_gwa": "extractable", "sgw_dev_pe": "soge_pct", "agwd_dom": "extraction_dom", "agwd_ind": "extraction_ind"}
+         "na_gwa": "extractable", "sgw_dev_pe": "soge_pct", "agwd_dom": "extraction_dom", "agwd_ind": "extraction_ind",
+         "agwd_dom_i": "extraction_dom_ind", "nat_discharge": "natural_discharge"}
 PARSED = ["total_recharge", "extractable", "extraction_irr", "extraction_dom", "extraction_ind", "extraction_total",
           "natural_discharge", "soge_pct"]
 DEPTH = {"total_recharge": "recharge_mm", "rech_rain": "rech_rain_mm", "rech_other": "rech_other_mm",
          "natural_discharge": "natural_discharge_mm", "extractable": "extractable_mm",
          "extraction_irr": "extraction_irr_mm", "extraction_dom": "extraction_dom_mm",
-         "extraction_ind": "extraction_ind_mm", "extraction_total": "extraction_total_mm"}
+         "extraction_ind": "extraction_ind_mm", "extraction_dom_ind": "extraction_dom_ind_mm",
+         "extraction_total": "extraction_total_mm"}
 
 
 def log(m):
@@ -137,7 +140,11 @@ def main():
             col = pick(attrs.columns, lc)
             lay = pd.to_numeric(attrs[col], errors="coerce") if col else pd.Series(np.nan, index=attrs.index)
             attrs[v] = lay.fillna(pd.to_numeric(attrs.get(f"p_{v}"), errors="coerce"))
-        for v in ("rech_rain", "rech_other", "natural_discharge"):
+        # domestic + industrial together, as the layer has it (2022-2024); else the sum of the parsed values
+        di = pd.to_numeric(attrs.get("p_extraction_dom"), errors="coerce").add(
+            pd.to_numeric(attrs.get("p_extraction_ind"), errors="coerce"), fill_value=0)
+        attrs["extraction_dom_ind"] = attrs["extraction_dom_ind"].fillna(di)
+        for v in ("rech_rain", "rech_other"):
             attrs[v] = pd.to_numeric(attrs.get(f"p_{v}"), errors="coerce")
         attrs.to_parquet(out / f"blocks_{y}.parquet", index=False)
         m = ov.merge(attrs, on="block_idx")
