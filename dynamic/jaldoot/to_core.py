@@ -31,9 +31,9 @@ def main():
     R = gpd.read_parquet(d / "jaldoot_readings.parquet")
     P = gpd.read_parquet(d / "jaldoot_pairs.parquet")
     polys = mws_polygons(settings.CORE_ROOT, settings.MWS_FGB)
-    R = R[R.ok_point & R.ok_level & R.geometry.notna()].copy()
+    R = R[R.ok_point & R.ok_level & R.geometry.notna() & ~R.geometry.is_empty].copy()
     R["mws_id"] = in_mws(R, polys)
-    P = P[P.clean & P.geometry.notna()].copy()
+    P = P[P.clean & P.geometry.notna() & ~P.geometry.is_empty].copy()
     P["mws_id"] = in_mws(P, polys)
     pre = R[R.phase == "pre"].groupby(["mws_id", "year"]).agg(dtw_pre_m=("dtw_m", "median"), n_pre=("dtw_m", "size"),
                                                                share_integer=("f_integer", "mean"))
