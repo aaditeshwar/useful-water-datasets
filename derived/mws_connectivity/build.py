@@ -9,7 +9,9 @@ Steps (each can be run alone with --step; outputs of a step are reused by the ne
   outlets  For every MWS: its outlet = the cell of largest catchment value inside its polygon; that value is the
            drainage area at the outlet, read straight off the raster.
   walk     From each outlet, follow the flow path cell by cell: step to the neighbouring cell of largest value above
-           the current one (3x3, then 5x5, 7x7 at flats; at a pit, jump to the nearest higher cell within 30 cells),
+           the current one (3x3, then 5x5, 7x7 at flats; at a pit, jump to the nearest higher cell within 30 cells, and
+           on rivers above about 1,000 km2 within 100, then 300 cells: CoRE's raster stops accumulating at big
+           confluences on flat plains, e.g. Chambal-Yamuna and Ganga-Yamuna; jump_cells records the longest jump),
            across gaps between polygons, until the path stands in a cell of another MWS whose own outlet value is
            larger. That MWS is the downstream one. Downstream always carries strictly more water, so the graph has
            no loops. A path that finds no higher cell ends as "pit" (inside an MWS: closed basin or reservoir
@@ -54,6 +56,8 @@ from common import settings, store  # noqa: E402
 from common.raster import BlockCache, Mosaic  # noqa: E402
 
 JUMP = 30          # cells searched at a pit for the continuation of the flow path (about 900 m)
+LONG_JUMPS = (100, 300)  # wider searches (about 3 and 9 km) at pits on large rivers only
+BIG_RIVER = 1e5    # raster value (hectares, so about 1,000 km2) above which a river counts as large
 MAX_GAP_RUN = 5000  # cells walked outside every MWS before the path is taken to have left the MWS cover
 MAX_STEPS = 40000
 B = 256
@@ -155,8 +159,9 @@ def _walk_one(i):
     r, c = M.rc(_G["olon"][i], _G["olat"][i])
     cur = V.val(r, c)
     if not np.isfinite(cur):
-        return -1, "no_raster", 0, 0, np.nan, np.nan
+        return -1, "no_raster", 0, 0, np.nan, np.nan, 0.0
     gaps = run = 0
+    longest = 0.0
     for step in range(1, MAX_STEPS + 1):
         best, br, bc = cur, None, None
         for rad in (1, 2, 3):
@@ -170,14 +175,22 @@ def _walk_one(i):
             if br is not None:
                 break
         if br is None:
-            win = np.array([[V.val(r + dr, c + dc) for dc in range(-JUMP, JUMP + 1)] for dr in range(-JUMP, JUMP + 1)])
-            ok = np.where(np.isfinite(win) & (win > cur))
+            # pit or flat: the nearest cell carrying more water, within JUMP cells; on large rivers (raster value
+            # above BIG_RIVER) the search widens, because CoRE's raster stops at big confluences on flat plains
+            radii = (JUMP,) + (LONG_JUMPS if cur > BIG_RIVER else ())
+            for J in radii:
+                win, _ = M.read_rc(r - J, r + J + 1, c - J, c + J + 1)
+                ok = np.where(np.isfinite(win) & (win > cur))
+                if len(ok[0]):
+                    break
             if not len(ok[0]):
                 x, y = M.xy(r, c)
-                return -1, ("pit" if L.val(r, c) else "off_mws"), step, gaps, x, y
-            d2 = (ok[0] - JUMP) ** 2 + (ok[1] - JUMP) ** 2
+                return -1, ("pit" if L.val(r, c) else "off_mws"), step, gaps, x, y, longest
+            d2 = (ok[0] - J) ** 2 + (ok[1] - J) ** 2
             k = int(np.argmin(d2))
-            br, bc, best = r + ok[0][k] - JUMP, c + ok[1][k] - JUMP, win[ok[0][k], ok[1][k]]
+            jump = float(np.sqrt(d2[k]))
+            longest = max(longest, jump)
+            br, bc, best = r + ok[0][k] - J, c + ok[1][k] - J, win[ok[0][k], ok[1][k]]
         r, c, cur = br, bc, best
         m = int(L.val(r, c)) - 1
         if m < 0:
@@ -185,15 +198,15 @@ def _walk_one(i):
             run += 1
             if run > MAX_GAP_RUN:
                 x, y = M.xy(r, c)
-                return -1, "off_mws", step, gaps, x, y
+                return -1, "off_mws", step, gaps, x, y, longest
             continue
         run = 0
         if m == i:
             continue
         if ov[m] > ov[i]:
-            return m, "mws", step, gaps, np.nan, np.nan
+            return m, "mws", step, gaps, np.nan, np.nan, longest
     x, y = M.xy(r, c)
-    return -1, "max_steps", MAX_STEPS, gaps, x, y
+    return -1, "max_steps", MAX_STEPS, gaps, x, y, longest
 
 
 def _walk_chunk(idx):
@@ -215,7 +228,7 @@ def step_walk(g, todo, o, files, out, workers):
             rows += r
             if k % 50 == 0:
                 log(f"  walks {len(rows)}/{len(sel)}")
-    w = pd.DataFrame(rows, columns=["i", "down_i", "end", "steps", "gap_cells", "end_lon", "end_lat"])
+    w = pd.DataFrame(rows, columns=["i", "down_i", "end", "steps", "gap_cells", "end_lon", "end_lat", "jump_cells"])
     uids = g.uid.values
     w["uid"] = uids[w.i]
     w["downstream"] = np.where(w.down_i >= 0, uids[w.down_i.clip(lower=0)], "")
@@ -279,7 +292,7 @@ def step_graph(g, todo, o, w, root, out, crs, write_store=True):
         agree_txt = (f"agreement with CoRE's connectivity layer where both name a downstream MWS: "
                      f"{np.nanmean(G.agree_core.astype(float)):.3f} of {int(both.sum())}")
     cols = ["uid", "downstream", "upstream", "end", "n_upstream_all", "outlet_lon", "outlet_lat", "area_km2",
-            "drainage_km2_raster", "drainage_km2_graph", "ratio", "steps", "gap_cells", "end_lon", "end_lat",
+            "drainage_km2_raster", "drainage_km2_graph", "ratio", "steps", "gap_cells", "jump_cells", "end_lon", "end_lat",
             "bacode", "sbcode"] + [c for c in ("core_downstream", "agree_core") if c in G]
     G[cols].to_parquet(out / "mws_connectivity.parquet", index=False)
 
@@ -301,6 +314,8 @@ def step_graph(g, todo, o, w, root, out, crs, write_store=True):
          f"steps: median {G.steps.median():.0f}, 99th pct {G.steps.quantile(.99):.0f}; walks crossing gaps "
          f"{(G.gap_cells > 0).mean():.3f}",
          agree_txt,
+         f"long jumps (> {JUMP} cells, large rivers at pits): {int((G.jump_cells > JUMP).sum())} walks; "
+         f"longest {G.jump_cells.max():.0f} cells",
          f"MWS with raster drainage > 1000 km2: {len(big)}; graph/raster median {rb.median():.2f}, "
          f"within 0.75-1.25: {rb.between(0.75, 1.25).mean():.3f}, below 0.5: {(rb < 0.5).mean():.3f}",
          "", "per basin (MWS > 1000 km2 by raster: share within 0.75-1.25; largest graph and raster drainage):"]
