@@ -13,6 +13,7 @@ Then, per MWS (all of India):
 These are what streamflow users need to judge how regulated a river point is (CWC gauges: dynamic/cwc_discharge).
 
 Output: out/assets/dams_gdw/gdw_india_placed.parquet (each dam with uid, dist_km, drainage_km2, ratio, flag)
+        out/assets/dams_gdw/mws_dams.parquet (the per-MWS measures below; read by dynamic/cwc_discharge)
         store mws/static, alias gdw
 """
 import sys
@@ -63,6 +64,7 @@ def main():
     dams.to_parquet(out, index=False)
     print(f"dams placed: {dams.uid.notna().sum()} of {len(dams)}; flags {dams.flag.value_counts().to_dict()} -> {out}")
     m = mws_measures(G, dams)
+    m.to_parquet(settings.asset_dir("dams_gdw") / "mws_dams.parquet", index=False)
     print(f"MWS with a dam: {(m.dams_n > 0).sum()}; with a dam upstream: {(m.dams_up_n > 0).sum()}; "
           f"median share above dams where any: {m.share_above_dams[m.dams_up_n > 0].median():.2f}")
     store.write_dataset(m, "mws", "static", "gdw", "Global Dam Watch v1.0 (figshare 25988293, CC BY 4.0)",

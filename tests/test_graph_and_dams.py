@@ -71,3 +71,29 @@ print(pl[['uid','flag','raster_catch_km2']].to_json(orient='records'))
     out = json.loads(r.stdout.strip().splitlines()[-1])
     assert out[0]["uid"] == "9_2"
     assert out[1]["uid"] == "9_4"
+
+
+def test_gauge_downstream(tmp_path):
+    import importlib.util
+    from common.graph import Graph
+    spec = importlib.util.spec_from_file_location("cwc_core", REPO / "dynamic/cwc_discharge/to_core.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    G = Graph(tiny_graph(tmp_path))
+    gd = m.gauge_downstream(G, [("G_c", "c"), ("G_e", "e")])
+    assert gd["a"] == ("G_c", "c") and gd["c"] == ("G_c", "c") and gd["d"] == ("G_e", "e")
+
+
+def test_baseflow():
+    from common.baseflow import separate, water_years
+    idx = pd.date_range("2019-06-01", "2021-05-31", freq="D")
+    base = 10 + 2 * np.sin(np.arange(len(idx)) / 58.0)
+    storm = np.where((idx.month >= 7) & (idx.month <= 9), 100 * np.exp(-((np.arange(len(idx)) % 20) / 3.0)), 0)
+    s = pd.Series(base + storm, index=idx)
+    s.iloc[100:103] = np.nan  # short gap: filled
+    df, k = separate(s)
+    assert df.filled.sum() == 3 and df.bf_lh.notna().all()
+    assert (df.bf_lh <= df.q_m3s + 1e-9).all()
+    y = water_years(df, area_km2=1000.0, k=k)
+    assert list(y.year) == [2019, 2020]
+    assert 0.2 < y.bfi.iloc[0] < 0.9
