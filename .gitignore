@@ -1,0 +1,15 @@
+# secrets
+.env
+*key*.txt
+data.gov.in.txt
+# data and outputs (copied to the CoRE mount, never committed)
+data/
+out/
+logs/
+handoff/
+*.log
+# environments and caches
+.venv*/
+__pycache__/
+*.pyc
+.pytest_cache/

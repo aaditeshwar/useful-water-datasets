@@ -1,0 +1,7 @@
+# GRRR reanalysis is a zarr v3 store: Python >= 3.11, in its own environment (.venv-grrr)
+zarr>=3
+xarray
+gcsfs
+pyarrow
+pandas
+numpy

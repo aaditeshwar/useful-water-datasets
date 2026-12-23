@@ -1,0 +1,360 @@
+"""Pan-India micro-watershed (MWS) drainage graph from CoRE's single-flow (D8) catchment-area raster.
+
+Why: CoRE's connectivity layer (mws_connectivity_vector) breaks chains and disagrees with the catchment raster for
+about 18% of MWS (Krishna: 658 chain ends inside the basin, largest drainage 3,900 km2 against 252,000 km2 from the
+raster). This rebuilds it with the method of groundwater-modelling scripts 83 and 86 (methodology Appendix A),
+now for every MWS in India at once, so links cross basin boundaries.
+
+Steps (each can be run alone with --step; outputs of a step are reused by the next):
+  outlets  For every MWS: its outlet = the cell of largest catchment value inside its polygon; that value is the
+           drainage area at the outlet, read straight off the raster.
+  walk     From each outlet, follow the flow path cell by cell: step to the neighbouring cell of largest value above
+           the current one (3x3, then 5x5, 7x7 at flats; at a pit, jump to the nearest higher cell within 30 cells),
+           across gaps between polygons, until the path stands in a cell of another MWS whose own outlet value is
+           larger. That MWS is the downstream one. Downstream always carries strictly more water, so the graph has
+           no loops. A path that finds no higher cell ends as "pit" (inside an MWS: closed basin or reservoir
+           artefact) or "off_mws" (outside every MWS: the sea or a border); one that runs 5,000 cells (about 150 km)
+           without meeting an MWS ends as "off_mws" too.
+  graph    Accumulate MWS areas down the graph (drainage_km2_graph), convert raster values to km2 with the scale
+           found on headwater MWS (outlet value / own area; the raster is in hectares, about 100 per km2), list each
+           MWS's direct upstream MWS, compare with CoRE's connectivity layer, and write the outputs.
+
+    .venv/bin/python derived/mws_connectivity/build.py                 # all steps, all of India
+    .venv/bin/python derived/mws_connectivity/build.py --basin 04      # only the MWS of one basin (a test)
+    .venv/bin/python derived/mws_connectivity/build.py --step walk --workers 10
+
+Outputs (OUT_DIR):
+  assets/mws_connectivity/mws_outlets.parquet      uid, outlet_lon, outlet_lat, outlet_value, n_cells
+  assets/mws_connectivity/mws_walks.parquet        uid, downstream, end, steps, gap_cells, end_lon, end_lat
+  assets/mws_connectivity/mws_connectivity.parquet the graph: uid, downstream, upstream (list), end, n_upstream_all,
+        outlet_lon, outlet_lat, area_km2, drainage_km2_raster, drainage_km2_graph, ratio, core_downstream, agree_core,
+        bacode, sbcode
+  assets/mws_connectivity/mws_links.parquet        GeoParquet, one line per link (outlet to downstream outlet)
+  assets/mws_connectivity/summary.txt              counts, agreement with CoRE, drainage check per basin
+  store/mws/static  alias mwsnet: downstream_mws, upstream_mws, end, outlet_lon, outlet_lat, drainage_km2_raster,
+        drainage_km2_graph, n_upstream_all
+"""
+import argparse
+import json
+import sqlite3
+import sys
+import time
+from collections import defaultdict
+from multiprocessing import get_context
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pyogrio
+import shapely
+from rasterio.features import geometry_mask, rasterize
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from common import settings, store  # noqa: E402
+from common.raster import BlockCache, Mosaic  # noqa: E402
+
+JUMP = 30          # cells searched at a pit for the continuation of the flow path (about 900 m)
+MAX_GAP_RUN = 5000  # cells walked outside every MWS before the path is taken to have left the MWS cover
+MAX_STEPS = 40000
+B = 256
+
+# --- shared state for forked workers (set in the parent before the pool starts) ---
+_G = {}
+
+
+def log(*a):
+    print(time.strftime("[%H:%M:%S]"), *a, flush=True)
+
+
+def load_polygons(root, crs, basin=None):
+    """All MWS polygons (dissolved by uid), in the raster CRS; and the uids to process (one basin, or all)."""
+    g = pyogrio.read_dataframe(root / settings.MWS_FGB, columns=["uid", "area_in_ha"])
+    g["uid"] = g.uid.astype(str)
+    g = g.dissolve("uid", as_index=False, aggfunc="sum").to_crs(crs)
+    con = sqlite3.connect(f"file:{root / settings.BASINS_GPKG}?mode=ro", uri=True)
+    b = pd.read_sql("select mws_uid uid, bacode, sbcode, area_in_ha from tehsil_subbasin_mws", con)
+    con.close()
+    b["uid"] = b.uid.astype(str)
+    b = b.sort_values("area_in_ha", ascending=False).drop_duplicates("uid")[["uid", "bacode", "sbcode"]]
+    g = g.merge(b, on="uid", how="left")
+    todo = set(g.uid) if basin is None else set(g.uid[g.bacode.astype(str) == str(basin)])
+    return g, todo
+
+
+# ------------------------------------------------------------------ outlets
+def _outlet_init():
+    _G["M"] = Mosaic(_G["files"])
+
+
+def _outlet_chunk(idx):
+    M, geoms, uids = _G["M"], _G["geoms"], _G["uids"]
+    rows = []
+    for i in idx:
+        geom = geoms[i]
+        arr, tf = M.read(*geom.bounds)
+        inside = geometry_mask([geom], out_shape=arr.shape, transform=tf, invert=True)
+        if not inside.any():  # sliver smaller than a cell: take the cell under its centre
+            inside = np.zeros(arr.shape, bool)
+            p = geom.representative_point()
+            col, row = ~tf * (p.x, p.y)
+            if 0 <= int(row) < arr.shape[0] and 0 <= int(col) < arr.shape[1]:
+                inside[int(row), int(col)] = True
+        vin = np.where(inside, arr, np.nan)
+        if not np.isfinite(vin).any():
+            rows.append((uids[i], np.nan, np.nan, np.nan, int(inside.sum())))
+            continue
+        a, b_ = np.unravel_index(np.nanargmax(vin), vin.shape)
+        x, y = tf * (b_ + 0.5, a + 0.5)
+        rows.append((uids[i], float(vin[a, b_]), x, y, int(inside.sum())))
+    return rows, M.failed
+
+
+def step_outlets(g, todo, files, out, workers):
+    sel = np.flatnonzero(g.uid.isin(todo).values)
+    c = g.geometry.values[sel]
+    cx, cy = shapely.get_x(shapely.centroid(c)), shapely.get_y(shapely.centroid(c))
+    sel = sel[np.lexsort((cx, np.round(cy, 0)))]  # rows of 1 degree, west to east: neighbours share raster blocks
+    chunks = [sel[k:k + 500] for k in range(0, len(sel), 500)]
+    _G.update(files=files, geoms=g.geometry.values, uids=g.uid.values)
+    log(f"outlets: {len(sel)} MWS in {len(chunks)} chunks on {workers} workers")
+    rows, failed = [], 0
+    with get_context("fork").Pool(workers, initializer=_outlet_init) as pool:
+        for k, (r, f) in enumerate(pool.imap_unordered(_outlet_chunk, chunks)):
+            rows += r
+            failed = max(failed, f)
+            if k % 50 == 0:
+                log(f"  outlets {len(rows)}/{len(sel)}")
+    o = pd.DataFrame(rows, columns=["uid", "outlet_value", "outlet_lon", "outlet_lat", "n_cells"])
+    o.to_parquet(out / "mws_outlets.parquet", index=False)
+    log(f"outlets written: {len(o)}, no raster value {o.outlet_value.isna().sum()}, damaged blocks seen {failed}")
+    return o
+
+
+# ------------------------------------------------------------------ walk
+def _walk_init():
+    M = Mosaic(_G["files"], dtype="float32")
+    _G["M"] = M
+    _G["V"] = BlockCache(lambda r0, c0, n: M.read_rc(r0, r0 + n, c0, c0 + n)[0], B, 1500)
+    tree, geoms = _G["tree"], _G["geoms"]
+
+    def labels(r0, c0, n):
+        tf = M.transform(r0, c0)
+        x0, y1 = tf * (0, 0)
+        x1, y0 = tf * (n, n)
+        hit = tree.query(shapely.box(x0, y0, x1, y1))
+        if not len(hit):
+            return np.zeros((n, n), "int32")
+        return rasterize(((geoms[i], int(i) + 1) for i in hit), out_shape=(n, n), transform=tf, fill=0,
+                         dtype="int32")
+    _G["L"] = BlockCache(labels, B, 1500)
+
+
+def _walk_one(i):
+    """Walk from MWS index i; returns (downstream index or -1, end, steps, gap_cells, end_lon, end_lat)."""
+    M, V, L, ov = _G["M"], _G["V"], _G["L"], _G["outlet_val"]
+    r, c = M.rc(_G["olon"][i], _G["olat"][i])
+    cur = V.val(r, c)
+    if not np.isfinite(cur):
+        return -1, "no_raster", 0, 0, np.nan, np.nan
+    gaps = run = 0
+    for step in range(1, MAX_STEPS + 1):
+        best, br, bc = cur, None, None
+        for rad in (1, 2, 3):
+            for dr in range(-rad, rad + 1):
+                for dc in range(-rad, rad + 1):
+                    if max(abs(dr), abs(dc)) != rad:
+                        continue
+                    v = V.val(r + dr, c + dc)
+                    if v > best:  # NaN compares False
+                        best, br, bc = v, r + dr, c + dc
+            if br is not None:
+                break
+        if br is None:
+            win = np.array([[V.val(r + dr, c + dc) for dc in range(-JUMP, JUMP + 1)] for dr in range(-JUMP, JUMP + 1)])
+            ok = np.where(np.isfinite(win) & (win > cur))
+            if not len(ok[0]):
+                x, y = M.xy(r, c)
+                return -1, ("pit" if L.val(r, c) else "off_mws"), step, gaps, x, y
+            d2 = (ok[0] - JUMP) ** 2 + (ok[1] - JUMP) ** 2
+            k = int(np.argmin(d2))
+            br, bc, best = r + ok[0][k] - JUMP, c + ok[1][k] - JUMP, win[ok[0][k], ok[1][k]]
+        r, c, cur = br, bc, best
+        m = int(L.val(r, c)) - 1
+        if m < 0:
+            gaps += 1
+            run += 1
+            if run > MAX_GAP_RUN:
+                x, y = M.xy(r, c)
+                return -1, "off_mws", step, gaps, x, y
+            continue
+        run = 0
+        if m == i:
+            continue
+        if ov[m] > ov[i]:
+            return m, "mws", step, gaps, np.nan, np.nan
+    x, y = M.xy(r, c)
+    return -1, "max_steps", MAX_STEPS, gaps, x, y
+
+
+def _walk_chunk(idx):
+    return [(i, *_walk_one(i)) for i in idx]
+
+
+def step_walk(g, todo, o, files, out, workers):
+    o = o.set_index("uid").reindex(g.uid)
+    _G.update(files=files, geoms=g.geometry.values, tree=shapely.STRtree(g.geometry.values),
+              outlet_val=np.nan_to_num(o.outlet_value.values, nan=-1.0).astype("float64"),
+              olon=o.outlet_lon.values, olat=o.outlet_lat.values)
+    sel = np.flatnonzero(g.uid.isin(todo).values & np.isfinite(o.outlet_value.values))
+    sel = sel[np.lexsort((o.outlet_lon.values[sel], np.round(o.outlet_lat.values[sel], 0)))]
+    chunks = [sel[k:k + 500] for k in range(0, len(sel), 500)]
+    log(f"walk: {len(sel)} MWS in {len(chunks)} chunks on {workers} workers")
+    rows = []
+    with get_context("fork").Pool(workers, initializer=_walk_init) as pool:
+        for k, r in enumerate(pool.imap_unordered(_walk_chunk, chunks)):
+            rows += r
+            if k % 50 == 0:
+                log(f"  walks {len(rows)}/{len(sel)}")
+    w = pd.DataFrame(rows, columns=["i", "down_i", "end", "steps", "gap_cells", "end_lon", "end_lat"])
+    uids = g.uid.values
+    w["uid"] = uids[w.i]
+    w["downstream"] = np.where(w.down_i >= 0, uids[w.down_i.clip(lower=0)], "")
+    w = w.drop(columns=["i", "down_i"])
+    w.to_parquet(out / "mws_walks.parquet", index=False)
+    log(f"walks written: {w.end.value_counts().to_dict()}")
+    return w
+
+
+# ------------------------------------------------------------------ graph
+def step_graph(g, todo, o, w, root, out, crs, write_store=True):
+    import geopandas as gpd
+
+    area = dict(zip(g.uid, g.area_in_ha / 100))
+    down = dict(zip(w.uid, w.downstream))
+    nodes = set(down) | set(v for v in down.values() if v)
+    indeg = defaultdict(int)
+    for u, v in down.items():
+        if v:
+            indeg[v] += 1
+    acc = {u: area.get(u, 0.0) for u in nodes}
+    nup = {u: 0 for u in nodes}
+    q, done = [u for u in nodes if indeg[u] == 0], 0
+    while q:
+        u = q.pop()
+        done += 1
+        v = down.get(u, "")
+        if v:
+            acc[v] += acc[u]
+            nup[v] += nup[u] + 1
+            indeg[v] -= 1
+            if indeg[v] == 0:
+                q.append(v)
+    ups = defaultdict(list)
+    for u, v in down.items():
+        if v:
+            ups[v].append(u)
+
+    G = w.merge(o, on="uid", how="left").merge(g[["uid", "area_in_ha", "bacode", "sbcode"]], on="uid", how="left")
+    G["area_km2"] = G.area_in_ha / 100
+    G["drainage_km2_graph"] = G.uid.map(acc)
+    G["n_upstream_all"] = G.uid.map(nup)
+    G["upstream"] = G.uid.map(lambda u: sorted(ups.get(u, [])))
+    head = G[(G.n_upstream_all == 0) & (G.outlet_value > 0) & (G.area_km2 > 1)]
+    scale = float(np.median(head.outlet_value / head.area_km2))
+    G["drainage_km2_raster"] = G.outlet_value / scale
+    G["ratio"] = G.drainage_km2_graph / G.drainage_km2_raster
+
+    # CoRE's layer, for comparison
+    cf = root / settings.CORE_CONNECTIVITY
+    agree_txt = "CoRE connectivity layer not found"
+    if cf.exists():
+        cv = pyogrio.read_dataframe(cf, columns=["uid", "downstream"], read_geometry=False)
+        cv["uid"] = cv.uid.astype(str)
+        cv["downstream"] = cv.downstream.astype(str)
+        G["core_downstream"] = G.uid.map(dict(zip(cv.uid, cv.downstream))).fillna("")
+        both = (G.core_downstream.isin(nodes)) & (G.downstream != "")
+        G["agree_core"] = np.where(both, G.core_downstream == G.downstream, np.nan)
+        agree_txt = (f"agreement with CoRE's connectivity layer where both name a downstream MWS: "
+                     f"{np.nanmean(G.agree_core.astype(float)):.3f} of {int(both.sum())}")
+    cols = ["uid", "downstream", "upstream", "end", "n_upstream_all", "outlet_lon", "outlet_lat", "area_km2",
+            "drainage_km2_raster", "drainage_km2_graph", "ratio", "steps", "gap_cells", "end_lon", "end_lat",
+            "bacode", "sbcode"] + [c for c in ("core_downstream", "agree_core") if c in G]
+    G[cols].to_parquet(out / "mws_connectivity.parquet", index=False)
+
+    # links as lines (outlet to downstream outlet), GeoParquet
+    pos = dict(zip(G.uid, zip(G.outlet_lon, G.outlet_lat)))
+    lk = G[G.downstream != ""][["uid", "downstream", "drainage_km2_graph"]].copy()
+    lk = lk[lk.downstream.isin(pos)]
+    geom = [shapely.LineString([pos[u], pos[v]]) for u, v in zip(lk.uid, lk.downstream)]
+    gpd.GeoDataFrame(lk, geometry=geom, crs=crs).to_parquet(out / "mws_links.parquet", index=False)
+
+    # summary
+    big = G[G.drainage_km2_raster > 1000]
+    rb = big.ratio
+    L = [f"MWS routed: {len(G)} (of {len(todo)} asked); accumulation reached {done} of {len(nodes)} nodes "
+         f"(a shortfall would mean a loop)",
+         f"ends: {G.end.value_counts().to_dict()}",
+         f"raster scale: median outlet value / own area over {len(head)} headwater MWS = {scale:.4g} per km2 "
+         f"(10th-90th pct of the ratio {np.percentile(head.outlet_value / head.area_km2, [10, 90]).round(1).tolist()})",
+         f"steps: median {G.steps.median():.0f}, 99th pct {G.steps.quantile(.99):.0f}; walks crossing gaps "
+         f"{(G.gap_cells > 0).mean():.3f}",
+         agree_txt,
+         f"MWS with raster drainage > 1000 km2: {len(big)}; graph/raster median {rb.median():.2f}, "
+         f"within 0.75-1.25: {rb.between(0.75, 1.25).mean():.3f}, below 0.5: {(rb < 0.5).mean():.3f}",
+         "", "per basin (MWS > 1000 km2 by raster: share within 0.75-1.25; largest graph and raster drainage):"]
+    for b, x in G.groupby("bacode"):
+        xb = x[x.drainage_km2_raster > 1000]
+        L.append(f"  {b}: {len(x)} MWS, ends {x.end.value_counts().to_dict()}, "
+                 f"within {xb.ratio.between(0.75, 1.25).mean():.2f} of {len(xb)}, "
+                 f"max graph {x.drainage_km2_graph.max():.0f} km2, raster {x.drainage_km2_raster.max():.0f} km2")
+    L += ["", "largest shortfalls (graph much below raster):",
+          big.sort_values("ratio").head(20)[["uid", "bacode", "drainage_km2_raster", "drainage_km2_graph", "downstream",
+                                              "end"]].round(1).to_string(index=False)]
+    (out / "summary.txt").write_text("\n".join(L))
+    log("\n".join(L))
+
+    if write_store:
+        s = G.rename(columns={"uid": "mws_id", "downstream": "downstream_mws"})
+        s["upstream_mws"] = s.upstream.map(json.dumps)
+        s = s[["mws_id", "downstream_mws", "upstream_mws", "end", "n_upstream_all", "outlet_lon", "outlet_lat",
+               "drainage_km2_raster", "drainage_km2_graph"]]
+        store.write_dataset(s, "mws", "static", "mwsnet", "mws_connectivity (useful-water-datasets, raster walk)",
+                            units={"drainage_km2_raster": "km2", "drainage_km2_graph": "km2",
+                                   "outlet_lon": "degree", "outlet_lat": "degree"},
+                            notes={"upstream_mws": "JSON list of direct upstream MWS",
+                                   "end": "mws: has a downstream MWS; pit; off_mws (sea or border); no_raster",
+                                   "n_upstream_all": "count of all MWS upstream"}, log=log)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--root", default=str(settings.CORE_ROOT))
+    ap.add_argument("--basin", default=None, help="only the MWS of this basin code (e.g. 04), for a test")
+    ap.add_argument("--step", choices=["all", "outlets", "walk", "graph"], default="all")
+    ap.add_argument("--workers", type=int, default=settings.WORKERS)
+    ap.add_argument("--no-store", action="store_true", help="skip writing the CoRE store form")
+    a = ap.parse_args()
+    root = Path(a.root)
+    out = settings.asset_dir("mws_connectivity" + (f"_basin_{a.basin}" if a.basin else ""))
+    files = sorted((root / settings.CATCHMENT_RASTER_DIR).glob("*.tif"))
+    log(f"catchment raster: {len(files)} tiles; output {out}")
+    crs = Mosaic(files[:1]).crs
+    g, todo = load_polygons(root, crs, a.basin)
+    log(f"MWS polygons: {len(g)}; to route: {len(todo)}")
+    if a.step in ("all", "outlets"):
+        o = step_outlets(g, todo, files, out, a.workers)
+    else:
+        o = pd.read_parquet(out / "mws_outlets.parquet")
+    if a.step == "outlets":
+        return
+    if a.step in ("all", "walk"):
+        w = step_walk(g, todo, o, files, out, a.workers)
+    else:
+        w = pd.read_parquet(out / "mws_walks.parquet")
+    if a.step == "walk":
+        return
+    step_graph(g, todo, o, w, root, out, crs, write_store=not a.no_store and not a.basin)
+
+
+if __name__ == "__main__":
+    main()
