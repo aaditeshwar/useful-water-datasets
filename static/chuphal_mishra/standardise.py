@@ -60,11 +60,29 @@ def flow_var(ds):
 
 
 def reach_ids(ds, rdim):
+    """sSeg has no coordinate: position k is the shapefile's seg_id k + 1 (seg_id runs 1..9579 in file order)."""
     for c in list(ds.coords) + list(ds.data_vars):
         v = ds[c]
         if v.dims == (rdim,) and c != rdim:
             return c, v.values
-    return rdim, ds[rdim].values
+    return "position + 1", np.arange(1, ds.sizes[rdim] + 1)
+
+
+def times(ds, tdim):
+    """The files' time units do not decode as written (daily decodes 50 years late; monthly uses 'months since'):
+    rebuild them from 1951-01-01, one step per day or month, as the readme and file names state (1951-2021)."""
+    n = ds.sizes[tdim]
+    units = str(ds[tdim].attrs.get("units", ""))
+    if "month" in units:
+        t = pd.date_range("1951-01-01", periods=n, freq="MS")
+    else:
+        t = pd.date_range("1951-01-01", periods=n, freq="D")
+    assert t[-1].year == 2021, f"{n} steps of {units!r} from 1951 do not end in 2021"
+    return t
+
+
+def check_ids(ids, g):
+    assert set(ids) == set(g.seg_id.astype(int)), "reach ids do not match the shapefile's seg_id"
 
 
 def inspect():
@@ -82,10 +100,13 @@ def inspect():
         print(f"   --- shapefile: {len(g)} features, crs {g.crs}, columns {list(g.columns)}")
         print(g.drop(columns="geometry").head(3).to_string())
         nc = next(n for n in names if n.endswith((".nc", ".nc.nc")) and ("Streamflow" in n or "streamflow" in n))
-        ds = xr.open_dataset(unpack(z, nc))
+        ds = xr.open_dataset(unpack(z, nc), decode_times=False)
         print(f"   --- {nc}:\n{ds}")
         name, tdim, rdim = flow_var(ds)
         idc, ids = reach_ids(ds, rdim)
+        t = times(ds, tdim)
+        check_ids(ids, g)
+        print(f"   time rebuilt: {t[0].date()} .. {t[-1].date()} ({len(t)} steps); ids match seg_id")
         print(f"   flow variable {name} over ({tdim}, {rdim}); reach ids from {idc}: {ids[:5]} ... ({len(ids)}); "
               f"shapefile ids overlapping: {[c for c in g.columns if pd.Series(ids[:50]).isin(g[c]).mean() > 0.5]}")
 
@@ -98,29 +119,33 @@ def convert(skip_daily):
     g.to_crs("EPSG:4326").to_parquet(out / "reaches.parquet", index=False)
     print(f"reaches: {len(g)} -> reaches.parquet")
     nm = next(n for n in zipfile.ZipFile(zm).namelist() if n.endswith("Streamflow/Streamflow.nc"))
-    ds = xr.open_dataset(unpack(zm, nm))
+    ds = xr.open_dataset(unpack(zm, nm), decode_times=False)
     name, tdim, rdim = flow_var(ds)
     _, ids = reach_ids(ds, rdim)
+    check_ids(ids, g)
     q = ds[name].transpose(tdim, rdim).values.astype("float32")
-    t = pd.to_datetime(ds[tdim].values)
+    t = times(ds, tdim)
     m = pd.DataFrame({"reach_id": np.tile(ids, len(t)), "month": np.repeat(t.values, len(ids)), "q_m3s": q.ravel()})
     m.to_parquet(out / "monthly.parquet", index=False)
     print(f"monthly: {len(t)} months x {len(ids)} reaches -> monthly.parquet")
     if skip_daily:
         return
     nd = next(n for n in zipfile.ZipFile(zd).namelist() if "daily-streamflow" in n)
-    ds = xr.open_dataset(unpack(zd, nd), chunks={})
+    ds = xr.open_dataset(unpack(zd, nd), chunks={}, decode_times=False)
     name, tdim, rdim = flow_var(ds)
     _, ids = reach_ids(ds, rdim)
+    check_ids(ids, g)
     (out / "daily").mkdir(exist_ok=True)
-    years = pd.to_datetime(ds[tdim].values).year
+    tall = times(ds, tdim)
+    years = tall.year
     for y in np.unique(years):
         f = out / "daily" / f"year={y}.parquet"
         if f.exists():
             continue
-        sub = ds[name].isel({tdim: np.flatnonzero(years == y)}).transpose(tdim, rdim)
+        k = np.flatnonzero(years == y)
+        sub = ds[name].isel({tdim: k}).transpose(tdim, rdim)
         q = sub.values.astype("float32")
-        t = pd.to_datetime(sub[tdim].values)
+        t = tall[k]
         pd.DataFrame({"reach_id": np.tile(ids, len(t)), "date": np.repeat(t.values, len(ids)),
                       "q_m3s": q.ravel()}).to_parquet(f, index=False)
         print(f"  daily {y}: {len(t)} days", flush=True)
