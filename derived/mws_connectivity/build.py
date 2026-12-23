@@ -262,6 +262,8 @@ def step_graph(g, todo, o, w, root, out, crs, write_store=True):
     head = G[(G.n_upstream_all == 0) & (G.outlet_value > 0) & (G.area_km2 > 1)]
     scale = float(np.median(head.outlet_value / head.area_km2))
     G["drainage_km2_raster"] = G.outlet_value / scale
+    (out / "meta.json").write_text(json.dumps({"raster_units_per_km2": scale, "headwater_mws": int(len(head)),
+                                               "built": time.strftime("%Y-%m-%d %H:%M")}))
     G["ratio"] = G.drainage_km2_graph / G.drainage_km2_raster
 
     # CoRE's layer, for comparison
