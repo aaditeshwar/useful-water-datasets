@@ -66,7 +66,7 @@ See [DATASETS.md](DATASETS.md) for each dataset's source, licence, update cadenc
 |---|---|
 | `derived/mws_connectivity` | MWS drainage graph from CoRE's single-flow catchment raster; replaces `mws_connectivity` |
 | `static/dams_gdw` | Global Dam Watch dams, placed on the graph; dams and regulation per MWS |
-| `static/chuphal_mishra` | Reconstructed streamflow 1951-2021 (conversion pending inspection of the files) |
+| `static/chuphal_mishra` | Reconstructed streamflow 1951-2021 (reaches + monthly and daily flow; matched to MWS in a later step) |
 | `static/thickness_glofas` | Soil, regolith and sediment thickness; GloFAS groundwater parameters |
 | `static/paddy`, `static/sugarcane` | Paddy (2015, 2024) and sugarcane areas per MWS |
 | `static/mi6` | 6th Minor Irrigation Census, per village and MWS |

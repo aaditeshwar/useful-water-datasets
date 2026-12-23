@@ -89,7 +89,7 @@ daily and monthly. Zenodo 15637826 v2.
 
 **Use.** A long-record check on CWC (model output, not observations).
 
-**Status.** Fetching works. The conversion is written once `standardise.py --inspect` shows the zips' layout.
+**Asset.** `reaches.parquet` (the 9,579 reaches as lines), `monthly.parquet`, `daily/year=<YYYY>.parquet`. Matching reaches to MWS (and to CWC gauges as a long-record check) is a later step.
 
 ## static/thickness_glofas: subsurface layers [8]
 

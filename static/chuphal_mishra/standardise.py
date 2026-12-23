@@ -1,9 +1,21 @@
-"""Chuphal & Mishra streamflow zips -> parquet (in progress: run --inspect first; the conversion is written once the
-files' layout is known).
+"""Chuphal & Mishra reconstructed streamflow (H08 + mizuRoute, 1951-2021) -> reaches as GeoParquet and flows as
+parquet.
 
-    .venv/bin/python static/chuphal_mishra/standardise.py --inspect
-prints, for each zip: the number of members, the first names, the types of member, and the first bytes of the
-first two non-directory members (text) or their structure (netCDF, via xarray, if the member is .nc).
+Inputs (fetch.py): DATA_DIR/raw/streamflow/chuphal_mishra/Data_daily.zip (Data_daily/Shapefile/India_stream.*,
+Data_daily/H08-Mizu_daily-streamflow_1951-2021.nc.nc, readme) and Data_monthly.zip (Shapefile/, Streamflow/
+Streamflow.nc, derived products: Mean_flow, Trend_analysis, high&low_flow, SSI, readme).
+
+The netCDF files are unpacked once into out/sample/tmp/chuphal_mishra/ (they cannot be read inside a zip) and
+read with xarray. The flow variable is the one data variable with a time dimension and a reach dimension; the reach
+ids are matched to the shapefile's segment id column (printed by --inspect).
+
+Outputs (out/assets/chuphal_mishra/):
+  reaches.parquet            GeoParquet lines, the shapefile's attributes (reach id, order, ...)
+  monthly.parquet            reach_id, month (first day), q_m3s
+  daily/year=<YYYY>.parquet  reach_id, date, q_m3s (one file per year, about 3.5 M rows each)
+
+    .venv/bin/python static/chuphal_mishra/standardise.py --inspect     # structure of everything, writes nothing
+    .venv/bin/python static/chuphal_mishra/standardise.py [--skip-daily]
 """
 import argparse
 import collections
@@ -11,39 +23,115 @@ import sys
 import zipfile
 from pathlib import Path
 
+import numpy as np
+import pandas as pd
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from common import settings  # noqa: E402
 
+RAW = settings.RAW / "streamflow" / "chuphal_mishra"
+TMP = settings.SAMPLE / "tmp" / "chuphal_mishra"
 
-def inspect(z):
+
+def unpack(z, member):
+    dest = TMP / Path(member).name
+    if not dest.exists() or dest.stat().st_size != zipfile.ZipFile(z).getinfo(member).file_size:
+        TMP.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(z) as zf, zf.open(member) as src, open(dest, "wb") as out:
+            while b := src.read(1 << 24):
+                out.write(b)
+    return dest
+
+
+def shapefile(z):
+    import geopandas as gpd
     zf = zipfile.ZipFile(z)
-    names = [n for n in zf.namelist() if not n.endswith("/")]
-    kinds = collections.Counter(Path(n).suffix.lower() for n in names)
-    sizes = [zf.getinfo(n).file_size for n in names]
-    print(f"== {z.name}: {len(names)} files, types {dict(kinds)}, total {sum(sizes) / 1e6:.0f} MB uncompressed")
-    print("   first names:", names[:10])
-    print("   last names:", names[-3:])
-    for n in names[:2]:
-        if n.lower().endswith((".csv", ".txt", ".dat", ".asc")):
-            print(f"   --- {n} (first 800 bytes):\n{zf.read(n)[:800].decode('utf-8', 'replace')}")
-        elif n.lower().endswith(".nc"):
-            import io
-            import xarray as xr
-            print(f"   --- {n}:\n{xr.open_dataset(io.BytesIO(zf.read(n)))}")
-        else:
-            print(f"   --- {n}: {zf.getinfo(n).file_size} bytes")
+    shp = next(n for n in zf.namelist() if n.endswith("India_stream.shp"))
+    return gpd.read_file(f"zip://{z}!{shp}")
+
+
+def flow_var(ds):
+    for name, v in ds.data_vars.items():
+        dims = set(v.dims)
+        tdim = next((d for d in dims if "time" in d.lower()), None)
+        if tdim and len(dims) == 2:
+            return name, tdim, next(d for d in dims if d != tdim)
+    raise SystemExit(f"no (time, reach) variable in {list(ds.data_vars)}")
+
+
+def reach_ids(ds, rdim):
+    for c in list(ds.coords) + list(ds.data_vars):
+        v = ds[c]
+        if v.dims == (rdim,) and c != rdim:
+            return c, v.values
+    return rdim, ds[rdim].values
+
+
+def inspect():
+    import xarray as xr
+    for z in sorted(RAW.glob("*.zip")):
+        zf = zipfile.ZipFile(z)
+        names = [n for n in zf.namelist() if not n.endswith("/")]
+        print(f"== {z.name}: {len(names)} files, {dict(collections.Counter(Path(n).suffix for n in names))}")
+        for n in names:
+            print(f"   {n} ({zf.getinfo(n).file_size / 1e6:.1f} MB)")
+        rd = next((n for n in names if n.endswith("readme")), None)
+        if rd:
+            print("   --- readme:\n" + zf.read(rd)[:1500].decode("utf-8", "replace"))
+        g = shapefile(z)
+        print(f"   --- shapefile: {len(g)} features, crs {g.crs}, columns {list(g.columns)}")
+        print(g.drop(columns="geometry").head(3).to_string())
+        nc = next(n for n in names if n.endswith((".nc", ".nc.nc")) and ("Streamflow" in n or "streamflow" in n))
+        ds = xr.open_dataset(unpack(z, nc))
+        print(f"   --- {nc}:\n{ds}")
+        name, tdim, rdim = flow_var(ds)
+        idc, ids = reach_ids(ds, rdim)
+        print(f"   flow variable {name} over ({tdim}, {rdim}); reach ids from {idc}: {ids[:5]} ... ({len(ids)}); "
+              f"shapefile ids overlapping: {[c for c in g.columns if pd.Series(ids[:50]).isin(g[c]).mean() > 0.5]}")
+
+
+def convert(skip_daily):
+    import xarray as xr
+    out = settings.asset_dir("chuphal_mishra")
+    zd, zm = RAW / "Data_daily.zip", RAW / "Data_monthly.zip"
+    g = shapefile(zm)
+    g.to_crs("EPSG:4326").to_parquet(out / "reaches.parquet", index=False)
+    print(f"reaches: {len(g)} -> reaches.parquet")
+    nm = next(n for n in zipfile.ZipFile(zm).namelist() if n.endswith("Streamflow/Streamflow.nc"))
+    ds = xr.open_dataset(unpack(zm, nm))
+    name, tdim, rdim = flow_var(ds)
+    _, ids = reach_ids(ds, rdim)
+    q = ds[name].transpose(tdim, rdim).values.astype("float32")
+    t = pd.to_datetime(ds[tdim].values)
+    m = pd.DataFrame({"reach_id": np.tile(ids, len(t)), "month": np.repeat(t.values, len(ids)), "q_m3s": q.ravel()})
+    m.to_parquet(out / "monthly.parquet", index=False)
+    print(f"monthly: {len(t)} months x {len(ids)} reaches -> monthly.parquet")
+    if skip_daily:
+        return
+    nd = next(n for n in zipfile.ZipFile(zd).namelist() if "daily-streamflow" in n)
+    ds = xr.open_dataset(unpack(zd, nd), chunks={})
+    name, tdim, rdim = flow_var(ds)
+    _, ids = reach_ids(ds, rdim)
+    (out / "daily").mkdir(exist_ok=True)
+    years = pd.to_datetime(ds[tdim].values).year
+    for y in np.unique(years):
+        f = out / "daily" / f"year={y}.parquet"
+        if f.exists():
+            continue
+        sub = ds[name].isel({tdim: np.flatnonzero(years == y)}).transpose(tdim, rdim)
+        q = sub.values.astype("float32")
+        t = pd.to_datetime(sub[tdim].values)
+        pd.DataFrame({"reach_id": np.tile(ids, len(t)), "date": np.repeat(t.values, len(ids)),
+                      "q_m3s": q.ravel()}).to_parquet(f, index=False)
+        print(f"  daily {y}: {len(t)} days", flush=True)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--inspect", action="store_true")
+    ap.add_argument("--skip-daily", action="store_true")
     a = ap.parse_args()
-    d = settings.RAW / "streamflow" / "chuphal_mishra"
-    zips = sorted(d.glob("*.zip"))
-    if not a.inspect:
-        sys.exit("conversion not written yet: run with --inspect and send the output")
-    for z in zips:
-        inspect(z)
+    inspect() if a.inspect else convert(a.skip_daily)
 
 
 if __name__ == "__main__":
