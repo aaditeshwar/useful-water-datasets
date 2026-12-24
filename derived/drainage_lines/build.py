@@ -351,6 +351,11 @@ def graph_walk_repair(S, down, outlet_node, g, R):
     fails = []
     for u in todo:
         v = gd.get(u, "")
+        # an MWS without drainage lines (small or headwater) cannot be met: walk on to the first MWS below it, on the
+        # graph, that owns lines (up to 5 hops); the walk then passes through the line-less ones as the graph does
+        hops = 0
+        while v and not vlines.get(v) and hops < 5:
+            v, hops = gd.get(v, ""), hops + 1
         if u not in chains or not v:
             fail["no outflow line"] += 1
             continue
