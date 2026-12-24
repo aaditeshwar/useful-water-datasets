@@ -91,3 +91,69 @@ def test_per_mws_stats(b):
     assert u2.main_stem_km == 8.0  # l4 (5) then up into l2 (order 2 beats l3's order 1: 3); l0/l1 belong to U1
     assert u2.n_outlet_lines == 1
     assert u2.rerouted_km == 4.0
+
+
+class _FakeMosaic:
+    """a catchment raster of one value everywhere (cell 0.0001 deg), for the outlet-snapping tests"""
+    VALUE = 1000.0
+
+    def __init__(self, *_a, **_k):
+        self.X0, self.Y0, self.rx, self.ry = 70.0, 20.0, 0.0001, 0.0001
+
+    def read_rc(self, r0, r1, c0, c1):
+        return np.full((r1 - r0, c1 - c0), self.VALUE), None
+
+
+@pytest.fixture()
+def snap(b, monkeypatch, tmp_path):
+    import json
+    (tmp_path / "meta.json").write_text(json.dumps({"raster_units_per_km2": 100.0}))
+    monkeypatch.setattr(b, "Mosaic", _FakeMosaic)
+    monkeypatch.setattr(b.settings, "asset_dir", lambda name: tmp_path)
+    monkeypatch.setattr(b.settings, "CATCHMENT_RASTER_DIR", ".", raising=False)
+    return b
+
+
+def _lines(spec):
+    """spec: (x0, y0, x1, y1, order); start/end nodes from the coordinates"""
+    rows = []
+    for k, (x0, y0, x1, y1, o) in enumerate(spec):
+        rows.append(dict(ORDER=o, cat=k, start_node=f"{x0},{y0}", end_node=f"{x1},{y1}",
+                         geometry=shapely.LineString([(x0, y0), (x1, y1)])))
+    return pd.DataFrame(rows)
+
+
+def test_outlet_snaps_to_the_higher_order_line(snap):
+    b = snap
+    c = b.CELL_DEG
+    # two parallel lines near the outlet: order 3 nearer (0.5 cell), order 5 further (2 cells); same catchment
+    L = _lines([(70.01, 19.99, 70.02, 19.99, 3), (70.01, 19.99 - 2.5 * c, 70.02, 19.99 - 2.5 * c, 5)])
+    g = pd.DataFrame({"uid": ["U"], "outlet_lon": [70.015], "outlet_lat": [19.99 - 0.5 * c],
+                      "drainage_km2_raster": [10.0]})  # 10 km2 x 100 units/km2 = the raster's 1000
+    S, outlet_node = b.split_at_outlets(g, L)
+    assert len(outlet_node) == 1
+    node = next(iter(outlet_node))
+    assert S[S.end_node == node].order_core.iloc[0] == 5
+
+
+def test_outlet_prefers_a_line_whose_catchment_matches(snap, monkeypatch):
+    b = snap
+    c = b.CELL_DEG
+    # catchment of the outlet 100x the raster's: no line within a factor 2, so order no longer decides; the nearest wins
+    L = _lines([(70.01, 19.99, 70.02, 19.99, 3), (70.01, 19.99 - 2.5 * c, 70.02, 19.99 - 2.5 * c, 5)])
+    g = pd.DataFrame({"uid": ["U"], "outlet_lon": [70.015], "outlet_lat": [19.99 - 0.5 * c],
+                      "drainage_km2_raster": [1000.0]})
+    S, outlet_node = b.split_at_outlets(g, L)
+    node = next(iter(outlet_node))
+    assert S[S.end_node == node].order_core.iloc[0] == 3
+
+
+def test_split_cuts_the_line_at_the_outlet(snap):
+    b = snap
+    L = _lines([(70.01, 19.99, 70.02, 19.99, 4)])
+    g = pd.DataFrame({"uid": ["U"], "outlet_lon": [70.015], "outlet_lat": [19.99], "drainage_km2_raster": [10.0]})
+    S, outlet_node = b.split_at_outlets(g, L)
+    assert len(S) == 2 and list(outlet_node.values()) == ["U"]
+    node = next(iter(outlet_node))
+    assert (S.end_node == node).sum() == 1 and (S.start_node == node).sum() == 1
+    assert abs(shapely.length(S.geometry.values).sum() - 0.01) < 1e-9
