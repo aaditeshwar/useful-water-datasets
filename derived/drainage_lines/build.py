@@ -1,0 +1,462 @@
+"""Repair CoRE's drainage lines so that they agree with the MWS drainage graph (derived/mws_connectivity), recompute
+stream order, and (step rasters) the stream-order and distance-to-drainage-line rasters on the repaired lines.
+
+Why: CoRE's lines (base_layers/drainage_lines_pan_india.gpkg, layer drainage_density; GRASS r.stream.extract output,
+ORDER = Strahler) are a clean directed tree, but they fall in gaps between MWS, zig-zag along rivers that form MWS
+boundaries, and stop where the catchment raster stops (the pits on the Ganga plain), so they cannot be read as MWS
+connectivity and their order does not grow through those confluences. The graph has none of these problems; this
+makes the lines agree with it by construction (inventory: derived/drainage_lines/inspect_layers.py).
+
+Steps (--step; each reuses the previous one's output):
+  lines   1. Split the lines at MWS outlets: each MWS outlet (mws_outlets.parquet: the cell of largest catchment in
+             the MWS) is projected onto the nearest line within SNAP_CELLS cells and the line is cut there, so the
+             outlet becomes a node.
+          2. Assign: a line belongs to the MWS whose outlet it reaches first going downstream (lines that reach no
+             outlet: the MWS polygon holding their midpoint). This settles gaps and boundary zig-zags whatever the
+             polygons do.
+          3. Repair: from each MWS outlet node the lines are followed downstream to the next outlet node; where they
+             end (a pit, the coast) or never reach one, and the graph names a downstream MWS, a connector line is added
+             from the end node to that MWS's outlet node (repair = the graph link's source: raster_walk, hydrorivers,
+             core_fallback). Where lines and graph both reach an outlet and disagree, the lines are kept and the case
+             is counted.
+          4. Order: Strahler and Shreve recomputed on the repaired tree; CoRE's ORDER kept as order_core. Drainage
+             area at each line's lower end: the catchment raster there, plus the graph drainage carried in by any
+             connector upstream.
+  rasters Stream order and flow-path distance to the drainage line, per pixel (CoRE's definition, found by the
+          inventory: steps of 30 m and 42.43 m along single-flow directions down to the line the pixel drains into).
+          Flow direction is recovered from the catchment raster (no flow-direction raster on the mount): each cell
+          drains to the neighbour with the smallest catchment above its own. Labels are carried up the flow
+          directions by pointer doubling, window by window with a halo.
+  store   Per MWS (alias dline): line length, drainage density, highest order, order at the outlet.
+
+    .venv/bin/python derived/drainage_lines/build.py --basin 04            # Krishna (lines, rasters, store)
+    .venv/bin/python derived/drainage_lines/build.py --basin 04 --step lines
+    .venv/bin/python derived/drainage_lines/build.py --bbox 83.5,25.0,88.5,26.5 --step lines   # a test box
+
+Outputs (OUT_DIR/assets/drainage_lines/<tag>/, tag = basin_<code>, bbox or india):
+  lines.parquet        GeoParquet: line_id, cat (CoRE), mws_uid, strahler, shreve, order_core, repair, drainage_km2,
+                       start_node, end_node, length_km
+  repairs.csv          one row per MWS outlet: lines' next outlet, graph downstream, outcome
+  summary.txt          counts and checks
+  stream_order/*.tif, distance/*.tif   COG tiles on the catchment raster's grid
+"""
+import argparse
+import json
+import sys
+import time
+from collections import defaultdict
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pyogrio
+import shapely
+from shapely.ops import substring
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from common import settings, store  # noqa: E402
+from common.raster import Mosaic  # noqa: E402
+
+LINES = "base_layers/drainage_lines_pan_india.gpkg"
+CELL_DEG = 0.000269495  # catchment raster cell (EPSG:4326)
+SNAP_CELLS = 2.5
+STEP_STRAIGHT, STEP_DIAG = 30.0, 42.43  # CoRE's distance raster uses nominal 30 m steps
+NB = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)]
+LOG = []
+
+
+def log(*a):
+    s = time.strftime("[%H:%M:%S] ") + " ".join(str(x) for x in a)
+    print(s, flush=True)
+    LOG.append(s)
+
+
+def node_key(x, y):
+    return f"{x:.7f},{y:.7f}"
+
+
+def load(a):
+    con = settings.asset_dir("mws_connectivity")
+    g = pd.read_parquet(con / "mws_connectivity.parquet",
+                        columns=["uid", "downstream", "source", "end", "outlet_lon", "outlet_lat", "area_km2",
+                                 "drainage_km2_raster", "drainage_km2_graph", "bacode"])
+    if a.basin:
+        g = g[g.bacode == a.basin]
+    if a.bbox:
+        x0, y0, x1, y1 = a.bbox
+        g = g[g.outlet_lon.between(x0, x1) & g.outlet_lat.between(y0, y1)]
+    g = g[g.outlet_lon.notna()].reset_index(drop=True)
+    box = a.bbox or (g.outlet_lon.min() - 0.1, g.outlet_lat.min() - 0.1, g.outlet_lon.max() + 0.1,
+                     g.outlet_lat.max() + 0.1)
+    L = pyogrio.read_dataframe(Path(settings.CORE_ROOT) / LINES, layer="drainage_density", bbox=box,
+                               columns=["ORDER", "cat", "start_node", "end_node"])
+    L = L[L.geometry.geom_type == "LineString"].reset_index(drop=True)
+    log(f"{len(g)} MWS, {len(L)} drainage lines in {tuple(round(v, 2) for v in box)}")
+    return g, L, box
+
+
+def split_at_outlets(g, L):
+    """cut each line at the outlets that fall on it; returns the new line table and {node: uid} of outlet nodes"""
+    tree = shapely.STRtree(L.geometry.values)
+    pts = shapely.points(g.outlet_lon.values, g.outlet_lat.values)
+    idx_p, idx_l = tree.query(pts, predicate="dwithin", distance=SNAP_CELLS * CELL_DEG)
+    best = {}
+    if len(idx_p):
+        d = shapely.distance(pts[idx_p], L.geometry.values[idx_l])
+        for p, l_, dd in zip(idx_p, idx_l, d):
+            if p not in best or dd < best[p][1] - 1e-9 or (abs(dd - best[p][1]) < 1e-9 and
+                                                             L.ORDER.values[l_] > L.ORDER.values[best[p][0]]):
+                best[p] = (l_, dd)
+    cuts = defaultdict(list)
+    for p, (l_, _) in best.items():
+        geom = L.geometry.values[l_]
+        cuts[l_].append((geom.project(pts[p]), g.uid.values[p]))
+    rows, outlet_node = [], {}
+    for k in range(len(L)):
+        geom, s_node, e_node = L.geometry.values[k], L.start_node.values[k], L.end_node.values[k]
+        base = dict(cat=L.cat.values[k], order_core=L.ORDER.values[k])
+        if k not in cuts:
+            rows.append(dict(base, geometry=geom, start_node=s_node, end_node=e_node))
+            continue
+        length = geom.length
+        prev_d, prev_node = 0.0, s_node
+        for d, uid in sorted(cuts[k]):
+            if d >= length - 1e-12:  # outlet at the line's end: the end node is the outlet
+                outlet_node[e_node] = outlet_node.get(e_node, uid)
+                continue
+            if d <= 1e-12:
+                outlet_node[s_node] = outlet_node.get(s_node, uid)
+                continue
+            p = geom.interpolate(d)
+            nk = node_key(p.x, p.y)
+            rows.append(dict(base, geometry=substring(geom, prev_d, d), start_node=prev_node, end_node=nk))
+            outlet_node[nk] = uid
+            prev_d, prev_node = d, nk
+        rows.append(dict(base, geometry=substring(geom, prev_d, length), start_node=prev_node, end_node=e_node))
+    S = pd.DataFrame(rows)
+    log(f"outlets on a line: {len(best)} of {len(g)} MWS; lines after splitting: {len(S)}")
+    return S, outlet_node
+
+
+def topo(S):
+    starts = defaultdict(list)
+    for i, s in enumerate(S.start_node.values):
+        starts[s].append(i)
+    down = np.array([starts[e][0] if starts.get(e) else -1 for e in S.end_node.values])
+    return down
+
+
+def assign(S, down, outlet_node, g):
+    """owner of each line: the MWS whose outlet node the line reaches first going downstream"""
+    n = len(S)
+    owner = np.array([outlet_node.get(e, "") for e in S.end_node.values], dtype=object)
+    ups = defaultdict(list)
+    for i, j in enumerate(down):
+        if j >= 0:
+            ups[j].append(i)
+    # from the mouths upstream: a line without its own outlet takes its downstream line's owner
+    stack = [i for i in range(n) if down[i] < 0]
+    while stack:
+        j = stack.pop()
+        for i in ups[j]:
+            if not owner[i]:
+                owner[i] = owner[j]
+            stack.append(i)
+    miss = owner == ""
+    fgb = Path(settings.CORE_ROOT) / settings.MWS_FGB
+    if miss.any() and not fgb.exists():
+        log(f"WARNING: {fgb} not found; {miss.sum()} lines that reach no outlet stay unassigned")
+    if miss.any() and fgb.exists():  # lines that reach no outlet: the MWS polygon holding the midpoint
+        poly = pyogrio.read_dataframe(Path(settings.CORE_ROOT) / settings.MWS_FGB, columns=["uid"],
+                                      bbox=tuple(shapely.total_bounds(S.geometry.values[miss])))
+        poly["uid"] = poly.uid.astype(str)
+        poly = poly[poly.uid.isin(set(g.uid))].to_crs("EPSG:4326")
+        mids = shapely.line_interpolate_point(S.geometry.values[miss], 0.5, normalized=True)
+        t = shapely.STRtree(poly.geometry.values)
+        ip, ig = t.query(mids, predicate="within")
+        m_idx = np.flatnonzero(miss)
+        owner[m_idx[ip]] = poly.uid.values[ig]
+    log(f"lines owned via an outlet: {np.mean(~miss):.1%}; by polygon: "
+        f"{np.mean(owner[miss] != '') if miss.any() else 0:.1%} of the rest")
+    return owner
+
+
+def next_outlet(start_line, down, S, outlet_node, limit=200000):
+    """from a line, follow downstream to the first line whose end node is an outlet; returns (uid or '', end node)"""
+    i, k = start_line, 0
+    while i >= 0 and k < limit:
+        e = S.end_node.values[i]
+        if e in outlet_node:
+            return outlet_node[e], e
+        if down[i] < 0:
+            return "", e
+        i, k = down[i], k + 1
+    return "", S.end_node.values[i] if i >= 0 else ""
+
+
+def repair(S, down, outlet_node, g):
+    node_of = {u: n for n, u in outlet_node.items()}
+    xy = {n: tuple(float(v) for v in n.split(",")) for n in node_of.values()}
+    starts = defaultdict(list)
+    for i, s in enumerate(S.start_node.values):
+        starts[s].append(i)
+    gd = dict(zip(g.uid, g.downstream.fillna("")))
+    src = dict(zip(g.uid, g.source.fillna("")))
+    rows, conns = [], []
+    for u, n in node_of.items():
+        v_graph = gd.get(u, "")
+        first = starts.get(n, [])
+        if first:
+            v_lines, end = next_outlet(first[0], down, S, outlet_node)
+        else:  # the outlet node is the end of the network
+            v_lines, end = "", n
+        if v_lines == v_graph:
+            outcome = "agree"
+        elif not v_lines and v_graph and v_graph in node_of:
+            outcome = "connector"
+            ex, ey = (float(v) for v in end.split(","))
+            tx, ty = xy[node_of[v_graph]]
+            conns.append(dict(cat=-1, order_core=np.nan, geometry=shapely.LineString([(ex, ey), (tx, ty)]),
+                              start_node=end, end_node=node_of[v_graph], repair=src.get(u, "graph") or "graph",
+                              mws_uid=u, carry_uid=u))
+        elif not v_lines and not v_graph:
+            outcome = "both end"
+        elif v_lines and not v_graph:
+            outcome = "lines continue, graph ends"
+        elif not v_lines:
+            outcome = "graph target has no outlet on a line"
+        else:
+            outcome = "disagree (lines kept)"
+        rows.append(dict(uid=u, lines_next=v_lines, graph_next=v_graph, graph_source=src.get(u, ""), outcome=outcome))
+    R = pd.DataFrame(rows)
+    # an end node can be reached from several MWS: keep one connector per end node
+    C = pd.DataFrame(conns).drop_duplicates("start_node") if conns else pd.DataFrame()
+    log("outlet outcomes: " + json.dumps(R.outcome.value_counts().to_dict()))
+    return R, C
+
+
+def orders(S, down):
+    n = len(S)
+    ups = defaultdict(list)
+    for i, j in enumerate(down):
+        if j >= 0:
+            ups[j].append(i)
+    indeg = np.array([len(ups[i]) for i in range(n)])
+    q = [i for i in range(n) if indeg[i] == 0]
+    st, sh = np.zeros(n, dtype=np.int32), np.zeros(n, dtype=np.int64)
+    seen = 0
+    while q:
+        i = q.pop()
+        seen += 1
+        u = ups[i]
+        if not u:
+            st[i], sh[i] = 1, 1
+        else:
+            o = sorted((st[k] for k in u), reverse=True)
+            st[i] = o[0] + 1 if len(o) > 1 and o[0] == o[1] else o[0]
+            sh[i] = sum(sh[k] for k in u)
+        j = down[i]
+        if j >= 0:
+            indeg[j] -= 1
+            if indeg[j] == 0:
+                q.append(j)
+    if seen < n:
+        log(f"WARNING: {n - seen} lines in loops; their order is 0")
+    return st, sh
+
+
+def step_lines(a, out):
+    g, L, box = load(a)
+    S, outlet_node = split_at_outlets(g, L)
+    down = topo(S)
+    S["mws_uid"] = assign(S, down, outlet_node, g)
+    S["repair"] = ""
+    R, C = repair(S, down, outlet_node, g)
+    if len(C):
+        S = pd.concat([S, C.drop(columns=["carry_uid"])], ignore_index=True)
+    down = topo(S)
+    S["strahler"], S["shreve"] = orders(S, down)
+    # drainage at the lower end: raster there + graph drainage carried in by connectors upstream
+    m = Mosaic(sorted(str(p) for p in (Path(settings.CORE_ROOT) / settings.CATCHMENT_RASTER_DIR).glob("*.tif")))
+    meta = json.loads((settings.asset_dir("mws_connectivity") / "meta.json").read_text())
+    scale = float(meta["raster_units_per_km2"])
+    ends = shapely.get_point(S.geometry.values, -1)
+    ex, ey = shapely.get_x(ends), shapely.get_y(ends)
+    rr, cc = zip(*[m.rc(x, y) for x, y in zip(ex, ey)])
+    rr, cc = np.array(rr), np.array(cc)
+    val = np.full(len(S), np.nan)
+    for r0 in range(0, len(S), 200000):  # read cell by cell through small windows grouped by block
+        sl = slice(r0, r0 + 200000)
+        for (br, bc), ix in pd.DataFrame({"br": rr[sl] // 512, "bc": cc[sl] // 512,
+                                          "i": np.arange(r0, min(r0 + 200000, len(S)))}).groupby(["br", "bc"]).i:
+            blk, _ = m.read_rc(br * 512, br * 512 + 512, bc * 512, bc * 512 + 512)
+            val[ix.values] = blk[rr[ix.values] - br * 512, cc[ix.values] - bc * 512]
+    S["drainage_km2"] = val / scale
+    if len(C):
+        gdr = dict(zip(g.uid, g.drainage_km2_graph))
+        extra = np.zeros(len(S))
+        for i in np.flatnonzero(S.repair.values != ""):
+            add = gdr.get(S.mws_uid.values[i], 0.0) or 0.0
+            j, k = i, 0
+            while j >= 0 and k < 500000:
+                extra[j] += add
+                j, k = down[j], k + 1
+        S["drainage_km2"] = np.nan_to_num(S.drainage_km2.values) + extra
+    S["length_km"] = shapely.length(shapely.transform(S.geometry.values, lambda c: c * [111.32 *
+                                                      np.cos(np.radians(np.mean(box[1::2]))), 110.57]))
+    S["line_id"] = np.arange(len(S))
+    import geopandas as gpd
+    gdf = gpd.GeoDataFrame(S, geometry="geometry", crs="EPSG:4326")
+    gdf[["line_id", "cat", "mws_uid", "strahler", "shreve", "order_core", "repair", "drainage_km2", "start_node",
+         "end_node", "length_km", "geometry"]].to_parquet(out / "lines.parquet", index=False)
+    R.to_csv(out / "repairs.csv", index=False)
+    # checks
+    orig = S.repair.values == ""
+    same = np.mean(S.strahler.values[orig] == S.order_core.values[orig])
+    log(f"Strahler on the repaired tree = CoRE ORDER on {same:.1%} of original lines; "
+        f"raised on {np.mean(S.strahler.values[orig] > S.order_core.values[orig]):.1%}; "
+        f"highest order {S.strahler.max()} (CoRE {int(np.nanmax(S.order_core))})")
+    node_of = {uu: nn for nn, uu in outlet_node.items()}
+    starts = defaultdict(list)
+    for i, s_ in enumerate(S.start_node.values):
+        starts[s_].append(i)
+    gd = dict(zip(g.uid, g.downstream.fillna("")))
+    ok = tot = 0
+    for uu, nn in node_of.items():
+        if not gd.get(uu):
+            continue
+        tot += 1
+        if starts.get(nn) and next_outlet(starts[nn][0], down, S, outlet_node)[0] == gd[uu]:
+            ok += 1
+    log(f"after repair, outlets whose lines reach the graph's downstream outlet: {ok} of {tot} ({ok / max(tot, 1):.1%})")
+    log(f"top drainage on the repaired lines: {np.nanmax(S.drainage_km2):,.0f} km2; graph max "
+        f"{g.drainage_km2_graph.max():,.0f} km2")
+
+
+# ------------------------------------------------------------------ rasters
+
+
+def recovered_d8(acc):
+    n, m = acc.shape
+    best = np.full((n, m), np.inf)
+    idx = np.full((n, m), -1, dtype=np.int8)
+    pad = np.pad(acc, 1, constant_values=np.nan)
+    for k, (dr, dc) in enumerate(NB):
+        v = pad[1 + dr:1 + dr + n, 1 + dc:1 + dc + m]
+        ok = (v > acc) & (v < best)
+        best[ok], idx[ok] = v[ok], k
+    return idx
+
+
+def label_by_doubling(idx, seed_val):
+    """for each cell: value of the first seeded cell on its flow path and the path length (nominal metres).
+    idx: D8 neighbour index (-1 none); seed_val: NaN except on line cells. Pointer doubling, ~log2(path) passes."""
+    n, m = idx.shape
+    r, c = np.indices((n, m))
+    dr = np.array([o[0] for o in NB] + [0], dtype=np.int32)[idx]
+    dc = np.array([o[1] for o in NB] + [0], dtype=np.int32)[idx]
+    rr, cc = r + dr, c + dc
+    inside = (idx >= 0) & (rr >= 0) & (rr < n) & (cc >= 0) & (cc < m)
+    nxt = np.where(inside, rr * m + cc, -1).ravel()
+    step = np.where(np.isin(idx, [0, 2, 5, 7]), STEP_DIAG, STEP_STRAIGHT).ravel()
+    seeded = ~np.isnan(seed_val.ravel())
+    nxt = np.where(seeded, np.arange(n * m), nxt)  # line cells absorb
+    dist = np.where(seeded, 0.0, step)
+    sink = nxt < 0
+    nxt = np.where(sink, np.arange(n * m), nxt)  # paths leaving the window or ending: absorb, unresolved
+    dist[sink] = np.nan
+    for _ in range(24):
+        nn = nxt[nxt]
+        if np.array_equal(nn, nxt):
+            break
+        dist = dist + dist[nxt] * (nxt != np.arange(n * m))
+        nxt = nn
+    val = seed_val.ravel()[nxt]
+    dist = np.where(np.isnan(val), np.nan, dist)
+    return val.reshape(n, m), dist.reshape(n, m)
+
+
+def step_rasters(a, out, win=4096, halo=512):
+    import geopandas as gpd
+    import rasterio
+    from rasterio.features import rasterize
+    S = gpd.read_parquet(out / "lines.parquet")
+    m = Mosaic(sorted(str(p) for p in (Path(settings.CORE_ROOT) / settings.CATCHMENT_RASTER_DIR).glob("*.tif")))
+    x0, y0, x1, y1 = S.total_bounds
+    R0, C0 = m.rc(x0, y1)
+    R1, C1 = m.rc(x1, y0)
+    tree = shapely.STRtree(S.geometry.values)
+    (out / "stream_order").mkdir(exist_ok=True)
+    (out / "distance").mkdir(exist_ok=True)
+    stats = dict(cells=0, resolved=0)
+    for r0 in range(R0, R1 + 1, win):
+        for c0 in range(C0, C1 + 1, win):
+            ra, rb, ca, cb = r0 - halo, r0 + win + halo, c0 - halo, c0 + win + halo
+            acc, tr = m.read_rc(ra, rb, ca, cb)
+            if np.all(np.isnan(acc)):
+                continue
+            bx = (tr.c, tr.f + tr.e * acc.shape[0], tr.c + tr.a * acc.shape[1], tr.f)
+            ids = tree.query(shapely.box(*bx))
+            if not len(ids):
+                continue
+            lid = rasterize(((S.geometry.values[i], int(i) + 1) for i in ids), out_shape=acc.shape, transform=tr,
+                            fill=0, dtype="int32")
+            order_of = np.concatenate([[np.nan], S.strahler.values.astype(float)])
+            seed = np.where(lid > 0, order_of[lid], np.nan)
+            val, dist = label_by_doubling(recovered_d8(acc), seed)
+            core = (slice(halo, halo + win), slice(halo, halo + win))
+            v, d, a_ = val[core], dist[core], acc[core]
+            land = np.isfinite(a_)
+            stats["cells"] += int(land.sum())
+            stats["resolved"] += int((land & np.isfinite(v)).sum())
+            ctr = m.transform(r0, c0)
+            prof = dict(driver="GTiff", height=v.shape[0], width=v.shape[1], count=1, crs=m.crs, transform=ctr,
+                        tiled=True, blockxsize=512, blockysize=512, compress="deflate")
+            name = f"{r0:06d}_{c0:06d}.tif"
+            with rasterio.open(out / "stream_order" / name, "w", dtype="uint8", nodata=0, **prof) as f:
+                f.write(np.where(np.isfinite(v), v, 0).astype("uint8"), 1)
+            with rasterio.open(out / "distance" / name, "w", dtype="float32", nodata=-1, **prof) as f:
+                f.write(np.where(np.isfinite(d), d, -1).astype("float32"), 1)
+            log(f"window {name}: {land.sum()} land cells, {np.mean(np.isfinite(v[land])):.1%} labelled")
+    log(f"rasters: {stats['resolved']} of {stats['cells']} land cells labelled "
+        f"({stats['resolved'] / max(stats['cells'], 1):.1%}); the rest drain out of their window or into a pit")
+
+
+def step_store(a, out):
+    import geopandas as gpd
+    S = gpd.read_parquet(out / "lines.parquet", columns=["mws_uid", "strahler", "length_km", "end_node"])
+    S = S[S.mws_uid != ""]
+    g = pd.read_parquet(settings.asset_dir("mws_connectivity") / "mws_connectivity.parquet",
+                        columns=["uid", "area_km2"]).set_index("uid")
+    agg = S.groupby("mws_uid").agg(line_length_km=("length_km", "sum"), max_order=("strahler", "max"))
+    agg["drainage_density_km_km2"] = agg.line_length_km / g.area_km2.reindex(agg.index)
+    rep = pd.read_csv(out / "repairs.csv")
+    agg = agg.reset_index().rename(columns={"mws_uid": "mws_id"})
+    n = store.write_dataset(agg.round(4), "mws", "static", "dline", source="derived/drainage_lines (repaired CoRE "
+                            "drainage lines)", units={"line_length_km": "km", "drainage_density_km_km2": "km/km2"})
+    log(f"store: {len(agg)} MWS written to mws/static alias dline ({n} files); repairs: "
+        f"{json.dumps(rep.outcome.value_counts().to_dict())}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--basin")
+    ap.add_argument("--bbox", type=lambda s: tuple(float(v) for v in s.split(",")))
+    ap.add_argument("--step", choices=["lines", "rasters", "store", "all"], default="all")
+    a = ap.parse_args()
+    tag = f"basin_{a.basin}" if a.basin else ("bbox_" + "_".join(f"{v:g}" for v in a.bbox) if a.bbox else "india")
+    out = settings.asset_dir("drainage_lines") / tag
+    out.mkdir(parents=True, exist_ok=True)
+    t0 = time.time()
+    if a.step in ("lines", "all"):
+        step_lines(a, out)
+    if a.step in ("rasters", "all"):
+        step_rasters(a, out)
+    if a.step in ("store", "all"):
+        step_store(a, out)
+    log(f"done ({time.time() - t0:.0f}s)")
+    (out / "summary.txt").write_text("\n".join(LOG) + "\n")
+
+
+if __name__ == "__main__":
+    main()
