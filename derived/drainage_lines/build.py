@@ -308,7 +308,7 @@ def orders(S, down):
             if indeg[j] == 0:
                 q.append(j)
     if seen < n:
-        log(f"WARNING: {n - seen} lines in loops; their order is 0")
+        log(f"WARNING: {n - seen} lines in loops; their order is 0 (counted by basin below)")
     return st, sh
 
 
@@ -327,7 +327,10 @@ def step_lines(a, out):
     m = Mosaic(sorted(str(p) for p in (Path(settings.CORE_ROOT) / settings.CATCHMENT_RASTER_DIR).glob("*.tif")))
     meta = json.loads((settings.asset_dir("mws_connectivity") / "meta.json").read_text())
     scale = float(meta["raster_units_per_km2"])
-    ends = shapely.get_point(S.geometry.values, -1)
+    # sample one cell above the lower end: the end node is the confluence cell, whose value is the main river's
+    ln = shapely.length(S.geometry.values)
+    step = np.minimum(ln * 0.5, abs(m.rx) * 1.0)
+    ends = shapely.line_interpolate_point(S.geometry.values, np.maximum(ln - step, 0))
     ex, ey = shapely.get_x(ends), shapely.get_y(ends)
     okp = np.isfinite(ex) & np.isfinite(ey)
     ex, ey = np.where(okp, ex, m.X0), np.where(okp, ey, m.Y0)
@@ -409,7 +412,10 @@ def step_lines(a, out):
             enter_ok += found == gd[uu]
         log(f"graph rule on the lines (first MWS entered with a larger outlet, by polygon): matches the graph for "
             f"{enter_ok} of {enter_tot} ({enter_ok / max(enter_tot, 1):.1%})")
-    log(f"top drainage on the repaired lines: {np.nanmax(S.drainage_km2):,.0f} km2; graph max "
+    inb = S.mws_uid.values != ""
+    log(f"lines outside every basin MWS (in the box only): {np.sum(~inb):,}; lines in loops inside the basin: "
+        f"{np.sum(inb & (S.strahler.values == 0))}")
+    log(f"top drainage on the repaired lines inside the basin: {np.nanmax(S.drainage_km2.values[inb]):,.0f} km2; graph max "
         f"{g.drainage_km2_graph.max():,.0f} km2")
 
 
