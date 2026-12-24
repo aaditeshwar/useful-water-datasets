@@ -50,6 +50,22 @@ def log(m):
     print(time.strftime("%H:%M:%S"), m, flush=True)
 
 
+STATE_CODES = {  # the block layer gives states as two-letter codes; the reports (file names) give names
+    "an": "andaman nicobar", "ap": "andhra pradesh", "ar": "arunachal pradesh", "as": "assam", "br": "bihar",
+    "cg": "chhattisgarh", "ct": "chhattisgarh", "ch": "chandigarh", "dl": "delhi", "dn": "dadra nagar haveli",
+    "dd": "daman diu", "ga": "goa", "gj": "gujarat", "hr": "haryana", "hp": "himachal pradesh",
+    "jk": "jammu kashmir", "jh": "jharkhand", "ka": "karnataka", "kl": "kerala", "la": "ladakh",
+    "ld": "lakshadweep", "mp": "madhya pradesh", "mh": "maharashtra", "mn": "manipur", "ml": "meghalaya",
+    "mz": "mizoram", "nl": "nagaland", "od": "odisha", "or": "odisha", "py": "puducherry", "pb": "punjab",
+    "rj": "rajasthan", "sk": "sikkim", "tn": "tamil nadu", "tg": "telangana", "ts": "telangana", "tr": "tripura",
+    "up": "uttar pradesh", "uk": "uttarakhand", "ut": "uttarakhand", "wb": "west bengal"}
+
+
+def state_key(s):
+    k = norm(s)
+    return STATE_CODES.get(k, k)
+
+
 def norm(s):
     s = re.sub(r"\(.*?\)", " ", str(s).lower())
     return re.sub(r"[^a-z0-9]+", " ", s).replace(" block", "").strip()
@@ -72,11 +88,11 @@ def join_parsed(b, parsed, y):
         p[c] = pd.to_numeric(p[c], errors="coerce")
     p["rech_rain"] = p.filter(regex=r"^rech_rain_").sum(axis=1, min_count=1) if p.filter(regex=r"^rech_rain_").shape[1] else p.get("rech_rain")
     p["rech_other"] = p.filter(regex=r"^rech_other_").sum(axis=1, min_count=1) if p.filter(regex=r"^rech_other_").shape[1] else p.get("rech_other")
-    p["k_state"], p["k_unit"], p["k_dist"] = p.state.map(norm), p.unit.map(norm), p.district.map(norm)
+    p["k_state"], p["k_unit"], p["k_dist"] = p.state.map(state_key), p.unit.map(norm), p.district.map(norm)
     p = p.drop_duplicates(["k_state", "k_dist", "k_unit"])
     sc, uc, dc = pick(b.columns, "state", "state_name"), pick(b.columns, "block", "unit", "block_name"), \
         pick(b.columns, "district", "district_name")
-    b["k_state"] = b[sc].map(norm) if sc else ""
+    b["k_state"] = b[sc].map(state_key) if sc else ""
     b["k_unit"] = b[uc].map(norm) if uc else ""
     b["k_dist"] = b[dc].map(norm) if dc else ""
     vals = ["rech_rain", "rech_other"] + [c for c in PARSED if c in p]
@@ -97,7 +113,7 @@ def join_parsed(b, parsed, y):
             m = process.extractOne(r.k_unit, sub.k_unit.tolist(), scorer=fuzz.ratio)
             if m and m[1] >= 90:
                 hit, how = sub.iloc[[m[2]]], f"fuzzy {m[1]:.0f}"
-        rec = {"match": how or "none"}
+        rec = {"match": how or ("none" if r.k_state in states else "state not in the reports")}
         if len(hit):
             rec.update({f"p_{c}": hit.iloc[0][c] for c in vals})
         out.append(rec)
