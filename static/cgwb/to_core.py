@@ -107,6 +107,7 @@ def join_parsed(b, parsed, y):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--years", nargs="+", type=int, default=[2022, 2023, 2024, 2025])
+    ap.add_argument("--redo-overlay", action="store_true", help="overlay MWS and blocks again (layer changed)")
     a = ap.parse_args()
     out = settings.asset_dir("cgwb")
     pf = out / "cgwb_block_resources.csv"
@@ -133,11 +134,16 @@ def main():
         b["geometry"] = b.geometry.make_valid()
         b["block_area_ha"] = b.area / 1e4
         log(f"{y}: {len(b)} blocks; fields {[c for c in b.columns if c != 'geometry']}")
-        ov = gpd.overlay(mws[["uid", "geometry"]], b[["block_idx", "geometry"]], how="intersection",
-                         keep_geom_type=True)
-        ov["intersect_ha"] = ov.area / 1e4
-        ov = pd.DataFrame(ov[ov.intersect_ha > 0.01][["uid", "block_idx", "intersect_ha"]])
-        ov.to_parquet(out / f"mws_cgwb_blocks_{y}.parquet", index=False)
+        cache = out / f"mws_cgwb_blocks_{y}.parquet"
+        if cache.exists() and not a.redo_overlay:  # the overlay of all MWS with all blocks takes minutes
+            ov = pd.read_parquet(cache)
+            log(f"{y}: overlay read from {cache.name}")
+        else:
+            ov = gpd.overlay(mws[["uid", "geometry"]], b[["block_idx", "geometry"]], how="intersection",
+                             keep_geom_type=True)
+            ov["intersect_ha"] = ov.area / 1e4
+            ov = pd.DataFrame(ov[ov.intersect_ha > 0.01][["uid", "block_idx", "intersect_ha"]])
+            ov.to_parquet(cache, index=False)
         attrs = join_parsed(pd.DataFrame(b.drop(columns="geometry")), parsed, y)
         log(f"{y}: blocks matched to parsed tables {attrs.match.value_counts().to_dict()}")
         # one value per variable: the layer's where it has one, else the parsed report's
