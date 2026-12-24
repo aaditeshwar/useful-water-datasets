@@ -392,19 +392,19 @@ def graph_walk_repair(S, down, outlet_node, g, R):
             near = tree.query(shapely.Point(x, y), predicate="dwithin", distance=SNAP_CELLS * CELL_DEG)
             near = [k for k in near if owner[k] == v and k not in cand]
             if near:
-                # join only a line that carries at least about as much water as the walk (catchment, 3x3 max at
-                # the nearest point on it): a tributary beside the main river must not take the river
+                # join only a line at least as large as the one that left the outlet (CoRE Strahler order), so a
+                # tributary beside the main river never takes the river; among those the highest order, then the
+                # nearest. (A catchment test misfires near confluences: the 3x3 maximum reads the main river.)
                 p = shapely.Point(x, y)
-                best_k, best_m = None, None
+                o_u = float(np.nan_to_num(S.order_core.values[chains[u][0]]))
+                best_k, best_key = None, None
                 for k in near:
-                    q = S.geometry.values[k].interpolate(S.geometry.values[k].project(p))
-                    qr, qc = m.rc(q.x, q.y)
-                    av = np.nanmax([V.val(qr + a_, qc + b_) for a_ in (-1, 0, 1) for b_ in (-1, 0, 1)])
-                    if not np.isfinite(av) or av < 0.5 * cur:
+                    o_k = float(np.nan_to_num(S.order_core.values[k]))
+                    if o_k < o_u:
                         continue
-                    mm_ = abs(np.log(max(av, 1e-6) / max(cur, 1e-6)))
-                    if best_m is None or mm_ < best_m:
-                        best_k, best_m = k, mm_
+                    key = (-o_k, S.geometry.values[k].distance(p))
+                    if best_key is None or key < best_key:
+                        best_k, best_key = k, key
                 if best_k is not None:
                     hit = best_k
                     break
