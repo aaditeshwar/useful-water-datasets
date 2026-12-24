@@ -102,11 +102,31 @@ def split_at_outlets(g, L):
     idx_p, idx_l = tree.query(pts, predicate="dwithin", distance=SNAP_CELLS * CELL_DEG)
     best = {}
     if len(idx_p):
+        # among the lines near an outlet, take the one whose catchment at the nearest point matches the outlet's (the
+        # outlet is the largest-catchment cell of its MWS): near confluences the nearest line is often the other river
+        m = Mosaic(sorted(str(p) for p in (Path(settings.CORE_ROOT) / settings.CATCHMENT_RASTER_DIR).glob("*.tif")))
+        scale = float(json.loads((settings.asset_dir("mws_connectivity") / "meta.json").read_text())["raster_units_per_km2"])
         d = shapely.distance(pts[idx_p], L.geometry.values[idx_l])
-        for p, l_, dd in zip(idx_p, idx_l, d):
-            if p not in best or dd < best[p][1] - 1e-9 or (abs(dd - best[p][1]) < 1e-9 and
-                                                             L.ORDER.values[l_] > L.ORDER.values[best[p][0]]):
-                best[p] = (l_, dd)
+        near = shapely.line_interpolate_point(L.geometry.values[idx_l],
+                                              shapely.line_locate_point(L.geometry.values[idx_l], pts[idx_p]))
+        nx, ny = shapely.get_x(near), shapely.get_y(near)
+        rr = np.floor((m.Y0 - ny) / m.ry).astype(np.int64)
+        cc = np.floor((nx - m.X0) / m.rx).astype(np.int64)
+        acc_c = np.full(len(idx_p), np.nan)
+        for (br, bc), ix in pd.DataFrame({"br": rr // 512, "bc": cc // 512, "i": np.arange(len(idx_p))}).groupby(
+                ["br", "bc"]).i:
+            blk, _ = m.read_rc(br * 512 - 1, br * 512 + 513, bc * 512 - 1, bc * 512 + 513)
+            i_ = ix.values
+            r_, c_ = rr[i_] - br * 512 + 1, cc[i_] - bc * 512 + 1
+            win = np.stack([blk[r_ + dr, c_ + dc] for dr in (-1, 0, 1) for dc in (-1, 0, 1)])
+            acc_c[i_] = np.nanmax(win, axis=0)  # the projected point can be a cell off the channel
+        target = g.drainage_km2_raster.values[idx_p] * scale
+        miss = np.abs(np.log(np.maximum(acc_c, 0.01) / np.maximum(target, 0.01)))
+        miss = np.where(np.isfinite(miss), miss, 99.0)
+        for p, l_, dd, mm in zip(idx_p, idx_l, d, miss):
+            key = (round(mm, 2), dd)
+            if p not in best or key < best[p][1]:
+                best[p] = (l_, key)
     cuts = defaultdict(list)
     for p, (l_, _) in best.items():
         geom = L.geometry.values[l_]
