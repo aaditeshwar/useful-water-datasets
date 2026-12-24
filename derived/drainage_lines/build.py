@@ -414,7 +414,7 @@ def graph_walk_repair(S, down, outlet_node, g, R):
         jp = gk.interpolate(d)
         joins[hit].append(d)
         pts[-1] = (jp.x, jp.y)
-        conns.append(dict(u=u, hit=hit, d=d, pts=pts))
+        conns.append(dict(u=u, hit=hit, d=d, pts=pts, target=v, hops=hops))
         sup.update(chains[u])
     # split the lines that walks join, at the join points
     rows, node_at = [], {}
@@ -459,6 +459,8 @@ def graph_walk_repair(S, down, outlet_node, g, R):
         f"superseded ({shapely.length(Sup.geometry.values).sum() * 111:.0f} km, about); not rerouted: "
         f"{json.dumps(dict(fail))}")
     graph_walk_repair.fails = pd.DataFrame(fails)
+    graph_walk_repair.rerouted = pd.DataFrame([dict(uid=c_["u"], target=c_["target"], hops=c_["hops"],
+                                                    steps=len(c_["pts"])) for c_ in conns])
     return N, Sup
 
 
@@ -508,7 +510,9 @@ def step_lines(a, out):
         down = topo(S)
         S["mws_uid"] = assign(S, down, outlet_node, g)
         R2, _ = repair(S, down, outlet_node, g)
-        R = R.merge(R2[["uid", "outcome"]].rename(columns={"outcome": "outcome_after"}), on="uid", how="left")
+        R = R.merge(R2[["uid", "outcome", "lines_next"]].rename(columns={"outcome": "outcome_after",
+                                                                       "lines_next": "lines_next_after"}),
+                    on="uid", how="left")
         log("after the graph-walk repair, outlet outcomes: " + json.dumps(R2.outcome.value_counts().to_dict()))
     S["strahler"], S["shreve"] = orders(S, down)
     # drainage at the lower end: raster there + graph drainage carried in by connectors upstream
@@ -553,7 +557,18 @@ def step_lines(a, out):
     gdf[["line_id", "cat", "mws_uid", "strahler", "shreve", "order_core", "repair", "drainage_km2", "start_node",
          "end_node", "length_km", "geometry"]].to_parquet(out / "lines.parquet", index=False)
     R.to_csv(out / "repairs.csv", index=False)
-    fl = getattr(graph_walk_repair, "fails", pd.DataFrame())
+    rr_ = getattr(graph_walk_repair, "rerouted", pd.DataFrame())
+    if len(rr_) and "outcome_after" in R:
+        rr_ = rr_.merge(R[["uid", "graph_next", "outcome", "outcome_after"]], on="uid", how="left")
+        if "lines_next_after" in R:
+            rr_ = rr_.merge(R[["uid", "lines_next_after"]], on="uid", how="left")
+        rr_.to_csv(out / "rerouted.csv", index=False)
+        ok_ = rr_.outcome_after == "agree"
+        hop = rr_.hops > 0
+        hit_t = rr_.get("lines_next_after", pd.Series("", index=rr_.index)) == rr_.target
+        log(f"rerouted outlets: {len(rr_)}; agree after {ok_.sum()}; through MWS without lines {hop.sum()} "
+            f"(their lines reach the walk's target {int((hop & hit_t).sum())}); others still disagreeing "
+            f"{int((~ok_ & ~hop).sum())}, of which lines reach the walk's target {int((~ok_ & ~hop & hit_t).sum())}")
     if len(fl):
         fl = fl.drop(columns=["v_lines_in_chains"])
         fl.to_csv(out / "walk_fails.csv", index=False)
