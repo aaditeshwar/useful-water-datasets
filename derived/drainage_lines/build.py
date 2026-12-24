@@ -518,7 +518,7 @@ def step_lines(a, out):
         S = pd.concat([S, C.drop(columns=["carry_uid"])], ignore_index=True)
     down = topo(S)
     Sup = pd.DataFrame()
-    if os.environ.get("DL_GRAPH_WALK", "1") == "1":
+    if os.environ.get("DL_GRAPH_WALK", "1") == "1" and not getattr(a, "no_graph_walk", False):
         S, Sup = graph_walk_repair(S, down, outlet_node, g, R)
         down = topo(S)
         S["mws_uid"] = assign(S, down, outlet_node, g)
@@ -804,9 +804,11 @@ def main():
     ap.add_argument("--basin")
     ap.add_argument("--bbox", type=lambda s: tuple(float(v) for v in s.split(",")))
     ap.add_argument("--step", choices=["lines", "rasters", "store", "all"], default="all")
+    ap.add_argument("--no-graph-walk", action="store_true", help="skip the graph-walk repair (for comparison)")
+    ap.add_argument("--tag", default="", help="suffix for the output folder, e.g. _nowalk")
     a = ap.parse_args()
     tag = f"basin_{a.basin}" if a.basin else ("bbox_" + "_".join(f"{v:g}" for v in a.bbox) if a.bbox else "india")
-    tag += os.environ.get("DL_TAG", "")  # e.g. DL_TAG=_nowalk writes a side-by-side variant
+    tag += a.tag or os.environ.get("DL_TAG", "")  # e.g. --tag _nowalk writes a side-by-side variant
     out = settings.asset_dir("drainage_lines") / tag
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
