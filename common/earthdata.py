@@ -23,24 +23,44 @@ def token_file():
     return Path(tf).expanduser()
 
 
-def download(url, dest, tfile, max_bytes=None):
+def download(url, dest, tfile, max_bytes=None, tries=6):
+    """with retries: a broken connection resumes from the bytes already saved (HTTP Range) where the server allows"""
+    import time
     import requests
+    last = None
+    for k in range(tries):
+        try:
+            return _download_once(url, dest, tfile, max_bytes)
+        except (requests.RequestException, OSError) as e:
+            last = e
+            print(f"download interrupted ({type(e).__name__}); retry {k + 1} of {tries - 1}", flush=True)
+            time.sleep(min(60, 5 * 2 ** k))
+    sys.exit(f"download failed after {tries} tries: {type(last).__name__}")
+
+
+def _download_once(url, dest, tfile, max_bytes=None):
+    import requests
+    part = dest.with_suffix(dest.suffix + ".part")
+    have = part.stat().st_size if part.exists() and not max_bytes else 0
     for _ in range(8):
         u = urlsplit(url)
         hdr = dict(http.UA)
         if u.scheme == "https" and u.hostname in TOKEN_HOSTS and not u.username:
             hdr["Authorization"] = "Bearer " + tfile.read_text().strip()
+        if have:
+            hdr["Range"] = f"bytes={have}-"
         r = requests.get(url, headers=hdr, stream=True, timeout=600, allow_redirects=False)
         if r.status_code in (301, 302, 303, 307, 308):
             url = requests.compat.urljoin(url, r.headers["Location"])
             r.close()
             continue
-        if r.status_code != 200:
+        if r.status_code not in (200, 206):
             r.close()
             sys.exit(f"download refused: HTTP {r.status_code} from {u.hostname}")
         dest.parent.mkdir(parents=True, exist_ok=True)
-        part, n = dest.with_suffix(dest.suffix + ".part"), 0
-        with r, open(part, "wb") as f:
+        resume = r.status_code == 206 and have > 0
+        n = have if resume else 0
+        with r, open(part, "ab" if resume else "wb") as f:
             for b in r.iter_content(1 << 20):
                 f.write(b)
                 n += len(b)
