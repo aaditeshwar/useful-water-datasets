@@ -80,12 +80,14 @@ def test_per_mws_stats(b):
     S["mws_uid"] = ["U1", "U1", "U2", "U2", "U2"]
     S["strahler"], _ = b.orders(S, b.topo(S))
     S["length_km"] = [1.0, 2.0, 3.0, 4.0, 5.0]
-    S["drainage_km2"] = [10.0, 20.0, 35.0, 15.0, 60.0]
+    S["drainage_km2"] = [10.0, 20.0, 35.0, 99.0, 60.0]  # l3 reads the main river's value: must not matter
     S["repair"] = ["", "", "", "graph_walk", ""]
     st = b.per_mws_stats(S.drop(columns="geometry"))
     u1, u2 = st.loc["U1"], st.loc["U2"]
     assert u1.line_length_km == 3.0 and u1.max_order == 1 and u1.outlet_order == 1
-    assert u1.main_stem_km == 2.0  # the outlet line of U1 is l1 (most drainage); nothing of U1 above it
+    assert u1.main_stem_km == 2.0  # U1 has two lines leaving it (l0, l1, both order 1): the longer is taken
+    assert u1.n_outlet_lines == 2
     assert u2.line_length_km == 12.0 and u2.max_order == 2 and u2.outlet_order == 2
-    assert u2.main_stem_km == 8.0  # l4 (5) then up into l2 (35 km2 > 15 km2: 3), l0/l1 belong to U1
+    assert u2.main_stem_km == 8.0  # l4 (5) then up into l2 (order 2 beats l3's order 1: 3); l0/l1 belong to U1
+    assert u2.n_outlet_lines == 1
     assert u2.rerouted_km == 4.0

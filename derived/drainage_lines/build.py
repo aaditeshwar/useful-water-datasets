@@ -792,12 +792,15 @@ def step_rasters(a, out, win=4096, halo=512):
 def step_store(a, out):
     """Per-MWS drainage-line statistics into mws/static, alias dline (plan B1)."""
     import geopandas as gpd
-    S = gpd.read_parquet(out / "lines.parquet", columns=["mws_uid", "strahler", "length_km", "drainage_km2", "repair",
+    S = gpd.read_parquet(out / "lines.parquet", columns=["mws_uid", "strahler", "shreve", "length_km", "repair",
                                                           "start_node", "end_node", "geometry"])
     S = S[S.mws_uid.astype(str) != ""].copy()
     g = pd.read_parquet(settings.asset_dir("mws_connectivity") / "mws_connectivity.parquet",
                         columns=["uid", "area_km2"]).set_index("uid")
     agg = per_mws_stats(pd.DataFrame(S.drop(columns="geometry")))
+    hi = agg.line_length_km / g.area_km2.reindex(agg.index) > 20
+    if hi.any():
+        log(f"store: {int(hi.sum())} MWS with drainage density above 20 km/km2 (check: tiny MWS or duplicated lines)")
     agg["drainage_density_km_km2"] = agg.line_length_km / g.area_km2.reindex(agg.index)
     sup = out / "superseded.parquet"
     if sup.exists():
@@ -819,10 +822,11 @@ def step_store(a, out):
             agg.loc[agg.index.isin(via) & ~agg.reaches_graph_next, "outlet_outcome"] = "agree_via_outlet"
     agg = agg.reset_index().rename(columns={"mws_uid": "mws_id"})
     units = {"line_length_km": "km", "drainage_density_km_km2": "km/km2", "main_stem_km": "km", "rerouted_km": "km",
-             "superseded_km": "km", "max_order": "Strahler", "outlet_order": "Strahler"}
+             "superseded_km": "km", "max_order": "Strahler", "outlet_order": "Strahler", "n_outlet_lines": "count"}
     notes = {"outlet_outcome": "agree: the MWS's lines flow into the graph's downstream MWS; agree_via_outlet: they "
              "reach it through another outlet the graph routes into it; else the repair's outcome",
-             "rerouted_km": "line length added by the graph-walk repair", "superseded_km": "CoRE line length replaced"}
+             "rerouted_km": "line length added by the graph-walk repair",
+             "n_outlet_lines": "lines leaving the MWS (more than 1: lines leave it at several points)", "superseded_km": "CoRE line length replaced"}
     n = store.write_dataset(agg.round(4), "mws", "static", "dline", source="derived/drainage_lines (repaired CoRE "
                             "drainage lines)", units=units, notes=notes)
     log(f"store: {len(agg)} MWS written to mws/static alias dline ({n} files); outlet outcomes: "
@@ -830,26 +834,36 @@ def step_store(a, out):
 
 
 def per_mws_stats(S):
-    """S: lines with mws_uid, strahler, length_km, drainage_km2, repair, start_node, end_node. Per MWS: total length,
-    highest order, order at the outlet (the line carrying the most drainage), main-stem length (from the outlet line
-    upstream, always into the upstream line of most drainage, within the MWS), length added by the graph walk."""
+    """S: lines with mws_uid, strahler, length_km, repair, start_node, end_node (shreve optional). Per MWS: total
+    length, highest order, order at the outlet, main-stem length, length added by the graph walk.
+    Outlet line: a line of the MWS whose downstream line belongs to another MWS (or none); among several, the highest
+    order, then the most upstream lines (Shreve). Main stem: from the outlet line upstream, always into the upstream
+    line of the same MWS with the highest order, then Shreve, then length. Topology only: the sampled drainage values
+    are not used, since near confluences a side stream can read the main river's value."""
     S = S.reset_index(drop=True)
+    down = topo(S)
+    own = S.mws_uid.values
+    sh = S.shreve.values if "shreve" in S else orders(S, down)[1]
+    stv, ln = S.strahler.values, S.length_km.values
     into = {}
     for i, e in enumerate(S.end_node.values):
         into.setdefault(e, []).append(i)
-    dr = np.nan_to_num(S.drainage_km2.values.astype(float), nan=-1.0)
+
+    def rank(k):
+        return (stv[k], sh[k], ln[k])
     rows = {}
     for u, idx in S.groupby("mws_uid").indices.items():
-        o = idx[np.argmax(dr[idx])]
+        outs = [k for k in idx if down[k] < 0 or own[down[k]] != u]
+        o = max(outs or list(idx), key=rank)
         ms, cur, seen = 0.0, o, set()
         while cur is not None and cur not in seen:
             seen.add(cur)
-            ms += S.length_km.values[cur]
-            ups = [k for k in into.get(S.start_node.values[cur], []) if S.mws_uid.values[k] == u]
-            cur = max(ups, key=lambda k: dr[k]) if ups else None
-        rows[u] = dict(line_length_km=S.length_km.values[idx].sum(), max_order=int(S.strahler.values[idx].max()),
-                       outlet_order=int(S.strahler.values[o]), main_stem_km=ms,
-                       rerouted_km=S.length_km.values[idx][S.repair.values[idx] == "graph_walk"].sum())
+            ms += ln[cur]
+            ups = [k for k in into.get(S.start_node.values[cur], []) if own[k] == u and k != cur]
+            cur = max(ups, key=rank) if ups else None
+        rows[u] = dict(line_length_km=ln[idx].sum(), max_order=int(stv[idx].max()), outlet_order=int(stv[o]),
+                       main_stem_km=ms, n_outlet_lines=len(outs),
+                       rerouted_km=ln[idx][S.repair.values[idx] == "graph_walk"].sum())
     agg = pd.DataFrame.from_dict(rows, orient="index")
     agg.index.name = "mws_uid"
     return agg
