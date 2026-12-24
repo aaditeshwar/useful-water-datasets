@@ -378,14 +378,16 @@ def graph_walk_repair(S, down, outlet_node, g, R):
                 break  # past the graph's next outlet without meeting its lines
             x, y = m.xy(r, c)
             pts.append((x, y))
-            near = tree.query(shapely.Point(x, y), predicate="dwithin", distance=CELL_DEG)
+            # lines and the raster can route a cell or two apart: search as wide as the outlet snapping does
+            near = tree.query(shapely.Point(x, y), predicate="dwithin", distance=SNAP_CELLS * CELL_DEG)
             near = [k for k in near if owner[k] == v and k not in cand]
             if near:
                 p = shapely.Point(x, y)
                 hit = min(near, key=lambda k: S.geometry.values[k].distance(p))
                 break
         if hit is None:
-            fail["walk did not meet the graph's next MWS lines"] += 1
+            fail["walk passed the graph's next outlet without meeting its lines" if np.isfinite(cur) and cur > lim
+                 else "walk ended in a pit or off the raster"] += 1
             continue
         gk = S.geometry.values[hit]
         d = gk.project(shapely.Point(pts[-1]))
