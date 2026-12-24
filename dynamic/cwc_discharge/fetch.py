@@ -187,7 +187,9 @@ def main():
     dist = st[["basin", "state", "district"]].dropna().drop_duplicates().sort_values(["basin", "state", "district"])
     start, end = date.fromisoformat(a.start), date.fromisoformat(a.end)
     if a.sample:
-        dist = dist[dist.basin == "Krishna"].head(1) if (dist.basin == "Krishna").any() else dist.head(1)
+        # Shivamogga (Tunga at Shimoga, a gauge with a daily record) if listed, else the first district
+        pick = dist[dist.district.str.lower() == "shivamogga"]
+        dist = pick.head(1) if len(pick) else dist.head(1)
         end = date(2024, 12, 31)  # India-WRIS publishes with a lag: a past month is sure to have data
         start = end - timedelta(days=30)
     root = settings.raw_dir("streamflow/wris", a.sample)
