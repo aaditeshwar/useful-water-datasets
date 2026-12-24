@@ -435,6 +435,32 @@ def recovered_d8(acc):
     return idx
 
 
+def resolve_flats(acc, idx, seeded, max_iter=2000):
+    """cells with no strictly larger neighbour (the catchment raster is in coarse units, so small catchments tie):
+    point each to an equal-valued neighbour that already has a direction (or is a line), growing outwards from the
+    exits of each flat, so a flat drains by the shortest way to its exit and no loops form."""
+    n, m = acc.shape
+    directed = (idx >= 0) | seeded
+    pad_a = np.pad(acc, 1, constant_values=np.nan)
+    it = 0
+    for it in range(max_iter):
+        todo = ~directed & np.isfinite(acc)
+        if not todo.any():
+            break
+        pad_d = np.pad(directed, 1, constant_values=False)
+        changed = np.zeros((n, m), dtype=bool)
+        for k, (dr, dc) in enumerate(NB):
+            v = pad_a[1 + dr:1 + dr + n, 1 + dc:1 + dc + m]
+            dn = pad_d[1 + dr:1 + dr + n, 1 + dc:1 + dc + m]
+            ok = todo & ~changed & dn & (v == acc)
+            idx[ok] = k
+            changed |= ok
+        if not changed.any():
+            break
+        directed |= changed
+    return idx, it
+
+
 def label_by_doubling(idx, seed_val):
     """for each cell: value of the first seeded cell on its flow path and the path length (nominal metres).
     idx: D8 neighbour index (-1 none); seed_val: NaN except on line cells. Pointer doubling, ~log2(path) passes."""
@@ -498,7 +524,10 @@ def step_rasters(a, out, win=4096, halo=512):
                             fill=0, dtype="int32", all_touched=touched)
             order_of = np.concatenate([[np.nan], S.strahler.values.astype(float)])
             seed = np.where(lid > 0, order_of[lid], np.nan)
-            val, dist, why = label_by_doubling(recovered_d8(acc), seed)
+            d8 = recovered_d8(acc)
+            nflat0 = int(((d8 < 0) & np.isfinite(acc) & np.isnan(seed)).sum())
+            d8, nit = resolve_flats(acc, d8, ~np.isnan(seed))
+            val, dist, why = label_by_doubling(d8, seed)
             core = (slice(halo, halo + win), slice(halo, halo + win))
             v, d, a_ = val[core], dist[core], acc[core]
             land = np.isfinite(a_)
@@ -514,7 +543,8 @@ def step_rasters(a, out, win=4096, halo=512):
                 f.write(np.where(np.isfinite(v), v, 0).astype("uint8"), 1)
             with rasterio.open(out / "distance" / name, "w", dtype="float32", nodata=-1, **prof) as f:
                 f.write(np.where(np.isfinite(d), d, -1).astype("float32"), 1)
-            log(f"window {name}: {land.sum()} land cells, {np.mean(np.isfinite(v[land])):.1%} labelled")
+            log(f"window {name}: {land.sum()} land cells, {np.mean(np.isfinite(v[land])):.1%} labelled; cells with no "
+                f"larger neighbour {nflat0}, flats resolved in {nit} passes")
     log(f"rasters: {stats['resolved']} of {stats['cells']} land cells labelled "
         f"({stats['resolved'] / max(stats['cells'], 1):.1%}); unresolved paths end in a pit or flat inside the window: "
         f"{stats['pit'] / max(stats['cells'], 1):.1%} of land cells, at the window's edge: "
