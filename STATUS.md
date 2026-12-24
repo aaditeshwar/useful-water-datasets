@@ -31,4 +31,9 @@ Output sizes: `out/assets` about 2.2 GB (most of it Chuphal & Mishra daily and t
 3. **CGWB and MI Census raw files are only on the laptop.** `to_core` used tables parsed earlier, from
    groundwater-modelling `data/processed`. To rerun from the PDFs and CSVs, copy `data/raw/cgwb` and `data/raw/mi6`
    from the laptop.
-4. **Licences** to confirm before publishing: India-WRIS, Jaldoot, CGWB, paddy, sugarcane (see DATASETS.md).
+4. **Licences** to confirm before publishing: India-WRIS, Jaldoot, CGWB (see DATASETS.md). Paddy and sugarcane are CC BY 4.0 (their Zenodo records).
+
+## Fetch `--sample` tests (through the NFS machine's proxy)
+
+GDW (figshare), Chuphal & Mishra, paddy and sugarcane (Zenodo, licences read from the records), and GloFAS (JRC)
+work. CWC (India-WRIS), Jaldoot and GRRR are still to test.

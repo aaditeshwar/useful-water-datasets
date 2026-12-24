@@ -17,8 +17,8 @@ particularly the rows marked *check*.
 | `static/dams_gdw` | Global Dam Watch v1.0 [3] | CC BY 4.0 | static (new GDW version) |
 | `static/chuphal_mishra` | Reconstructed streamflow 1951–2021 [5] | CC BY 4.0 | static |
 | `static/thickness_glofas` | Pelletier soil/regolith/sediment thickness; GloFAS v4 groundwater parameters [8] | NASA EOSDIS open data, cite; JRC open data (see its `copyright.txt`) | static |
-| `static/paddy` | Paddy rice 30 m, 2015 and 2024 [9] | Zenodo record's licence (in `record.json`): *check* | new map years |
-| `static/sugarcane` | Sugarcane 10 m, 2019–2022 [9] | Zenodo record's licence (in `record.json`): *check* | static |
+| `static/paddy` | Paddy rice 30 m, 2015 and 2024 [9] | CC BY 4.0 (Zenodo record) | new map years |
+| `static/sugarcane` | Sugarcane 10 m, 2019–2022 [9] | CC BY 4.0 (Zenodo record) | static |
 | `static/mi6` | 6th Minor Irrigation Census 2017-18 [10] | data.gov.in: Government Open Data Licence – India | static (next census) |
 | `static/cgwb` | CGWB Dynamic Ground Water Resources, 2022–2025 [11] | Government publication; no open licence stated: *check* | each new assessment (yearly) |
 | `dynamic/cwc_discharge` | CWC daily discharge via India-WRIS [2] | Hydro-Meteorological Data Dissemination Policy 2018: unclassified basins public; *check* redistribution terms | monthly |
