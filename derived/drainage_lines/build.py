@@ -291,6 +291,7 @@ def repair(S, down, outlet_node, g):
 
 
 WALK_MAX_STEPS, WALK_JUMP = 50000, 30
+WALK_MAX_ORDER = 0  # set by --walk-max-order: outlets on larger rivers keep CoRE's lines (0 = no limit)
 
 
 class _Cells:
@@ -356,6 +357,10 @@ def graph_walk_repair(S, down, outlet_node, g, R):
         hops = 0
         while v and not vlines.get(v) and hops < 5:
             v, hops = gd.get(v, ""), hops + 1
+        o_out = float(np.nan_to_num(S.order_core.values[chains[u][0]])) if u in chains else 0.0
+        if WALK_MAX_ORDER and o_out > WALK_MAX_ORDER:
+            fail[f"outflow is a river of order > {WALK_MAX_ORDER}: lines kept"] += 1
+            continue
         if u not in chains or not v:
             fail["no outflow line"] += 1
             continue
@@ -807,8 +812,12 @@ def main():
     ap.add_argument("--step", choices=["lines", "rasters", "store", "all"], default="all")
     ap.add_argument("--no-graph-walk", action="store_true", help="skip the graph-walk repair (for comparison)")
     ap.add_argument("--tag", default="", help="suffix for the output folder, e.g. _nowalk")
+    ap.add_argument("--walk-max-order", type=int, default=0,
+                    help="reroute only outlets whose outflow line has CoRE order at most this (0 = all)")
     a = ap.parse_args()
     tag = f"basin_{a.basin}" if a.basin else ("bbox_" + "_".join(f"{v:g}" for v in a.bbox) if a.bbox else "india")
+    global WALK_MAX_ORDER
+    WALK_MAX_ORDER = a.walk_max_order
     tag += a.tag or os.environ.get("DL_TAG", "")  # e.g. --tag _nowalk writes a side-by-side variant
     out = settings.asset_dir("drainage_lines") / tag
     out.mkdir(parents=True, exist_ok=True)
