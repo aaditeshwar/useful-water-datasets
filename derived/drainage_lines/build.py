@@ -392,9 +392,22 @@ def graph_walk_repair(S, down, outlet_node, g, R):
             near = tree.query(shapely.Point(x, y), predicate="dwithin", distance=SNAP_CELLS * CELL_DEG)
             near = [k for k in near if owner[k] == v and k not in cand]
             if near:
+                # join only a line that carries at least about as much water as the walk (catchment, 3x3 max at
+                # the nearest point on it): a tributary beside the main river must not take the river
                 p = shapely.Point(x, y)
-                hit = min(near, key=lambda k: S.geometry.values[k].distance(p))
-                break
+                best_k, best_m = None, None
+                for k in near:
+                    q = S.geometry.values[k].interpolate(S.geometry.values[k].project(p))
+                    qr, qc = m.rc(q.x, q.y)
+                    av = np.nanmax([V.val(qr + a_, qc + b_) for a_ in (-1, 0, 1) for b_ in (-1, 0, 1)])
+                    if not np.isfinite(av) or av < 0.5 * cur:
+                        continue
+                    mm_ = abs(np.log(max(av, 1e-6) / max(cur, 1e-6)))
+                    if best_m is None or mm_ < best_m:
+                        best_k, best_m = k, mm_
+                if best_k is not None:
+                    hit = best_k
+                    break
         if hit is None:
             why = ("walk passed the graph's next outlet without meeting its lines" if np.isfinite(cur) and cur > lim
                    else "walk ended in a pit or off the raster")
@@ -584,6 +597,13 @@ def step_lines(a, out):
     log(f"Strahler on the repaired tree = CoRE ORDER on {same:.1%} of original lines; "
         f"raised on {np.mean(S.strahler.values[orig] > S.order_core.values[orig]):.1%}; "
         f"highest order {S.strahler.max()} (CoRE {int(np.nanmax(S.order_core))})")
+    oc, st_ = S.order_core.values[orig], S.strahler.values[orig]
+    big = oc >= 8
+    log("order by CoRE order (same / lower / higher): " + "; ".join(
+        f"{o}: {np.mean(st_[oc == o] == o):.0%}/{np.mean(st_[oc == o] < o):.0%}/{np.mean(st_[oc == o] > o):.0%}"
+        for o in range(6, int(np.nanmax(oc)) + 1) if (oc == o).any()) +
+        f"; CoRE order 1-3 lines raised to 8 or more: {int(np.sum((oc <= 3) & (st_ >= 8)))}; CoRE order >= 8 lines "
+        f"lowered: {int(np.sum(big & (st_ < oc)))} of {int(big.sum())}")
     node_of = {uu: nn for nn, uu in outlet_node.items()}
     starts = defaultdict(list)
     for i, s_ in enumerate(S.start_node.values):
