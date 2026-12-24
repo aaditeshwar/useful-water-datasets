@@ -582,6 +582,7 @@ def step_lines(a, out):
         log(f"rerouted outlets: {len(rr_)}; agree after {ok_.sum()}; through MWS without lines {hop.sum()} "
             f"(their lines reach the walk's target {int((hop & hit_t).sum())}); others still disagreeing "
             f"{int((~ok_ & ~hop).sum())}, of which lines reach the walk's target {int((~ok_ & ~hop & hit_t).sum())}")
+    fl = getattr(graph_walk_repair, "fails", pd.DataFrame())
     if len(fl):
         fl = fl.drop(columns=["v_lines_in_chains"])
         fl.to_csv(out / "walk_fails.csv", index=False)
