@@ -277,15 +277,50 @@ def hydrorivers_bridges(w, o, g, down, reaches):
     ptree = shapely.STRtree(g.geometry.values)
     puid = g.uid.values
     oo = o.set_index("uid")
-    acc_area = {}
-    pits = w[(w.end == "pit") & (w.downstream == "")].uid
+    area = dict(zip(g.uid, g.area_in_ha / 100))
+
+    def graph_drainage():
+        indeg = defaultdict(int)
+        for a_, b_ in down.items():
+            if b_:
+                indeg[b_] += 1
+        acc = {x: area.get(x, 0.0) for x in down}
+        q = [x for x in down if indeg[x] == 0]
+        while q:
+            x = q.pop()
+            y = down.get(x, "")
+            if y in acc:
+                acc[y] += acc[x]
+                indeg[y] -= 1
+                if indeg[y] == 0:
+                    q.append(y)
+        return acc
     out, n_try, n_nosnap = {}, 0, 0
+    tried = set()
+    for rnd in range(6):  # a bridge can bring a large river into a small MWS whose own walk is a pit: repeat
+        acc = graph_drainage()
+        pits = [x for x in w.uid[(w.end == "pit")] if not down.get(x, "") and x not in tried]
+        new = bridge_round(pits, acc, oo, hr, pos, nxt, rtree, ptree, puid, down, reaches, out, tried)
+        n_try += new[0]
+        n_nosnap += new[1]
+        if not new[2]:
+            break
+    log(f"HydroRIVERS bridges: {len(out)} of {n_try} pits above {HR_MIN_KM2:.0f} km2 linked "
+        f"({n_nosnap} had no reach within {HR_SNAP_KM:.0f} km; {rnd + 1} rounds)")
+    return out
+
+
+def bridge_round(pits, acc, oo, hr, pos, nxt, rtree, ptree, puid, down, reaches, out, tried):
+    n_try = n_nosnap = n_new = 0
     for u in pits:
         if u not in oo.index or not np.isfinite(oo.at[u, "outlet_lon"]):
             continue
-        A = oo.at[u, "outlet_value"] / 100.0  # hectares -> km2 (raster drainage at the outlet)
+        # the river's size there: the raster's value at the outlet (hectares -> km2) or, where a bridge brought a
+        # river into a small MWS, its graph drainage
+        A = max(oo.at[u, "outlet_value"] / 100.0, acc.get(u, 0.0))
         if not np.isfinite(A) or A < HR_MIN_KM2:
             continue
+        tried.add(u)
         n_try += 1
         x, y = oo.at[u, "outlet_lon"], oo.at[u, "outlet_lat"]
         kx, ky = 111.32 * math.cos(math.radians(y)), 110.57
@@ -313,9 +348,8 @@ def hydrorivers_bridges(w, o, g, down, reaches):
         if hit is not None:
             down[u] = hit  # later pits see this link in their loop checks
             out[u] = hit
-    log(f"HydroRIVERS bridges: {len(out)} of {n_try} pits above {HR_MIN_KM2:.0f} km2 linked "
-        f"({n_nosnap} had no reach within {HR_SNAP_KM:.0f} km)")
-    return out
+            n_new += 1
+    return n_try, n_nosnap, n_new
 
 
 
