@@ -27,8 +27,8 @@ GLOFAS = ("https://jeodpp.jrc.ec.europa.eu/ftp/jrc-opendata/CEMS-GLOFAS/LISFLOOD
           "GloFASv4.0_calibrated_parameters/{}_GloFASv40.nc")
 GLOFAS_VARS = ["GwLoss", "GwPercValue", "LZTC", "LZthreshold", "UZTC"]
 PELLETIER_PAGE = "https://daac.ornl.gov/cgi-bin/dsviewer.pl?ds_id=1304"
-PELLETIER_ZIP = ("https://data.ornldaac.earthdata.nasa.gov/protected/global_soil/Global_Soil_Regolith_Sediment/"
-                 "comp/Global_Soil_Regolith_Sediment_1304.zip")
+# ORNL DAAC serves whole datasets as bundles (the old .../global_soil/.../comp/ path now answers 404)
+PELLETIER_ZIP = "https://data.ornldaac.earthdata.nasa.gov/protected/bundle/Global_Soil_Regolith_Sediment_1304.zip"
 
 
 def glofas(sample):
