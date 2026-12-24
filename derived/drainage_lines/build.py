@@ -346,10 +346,12 @@ def step_lines(a, out):
         gdr = dict(zip(g.uid, g.drainage_km2_graph))
         extra = np.zeros(len(S))
         for i in np.flatnonzero(S.repair.values != ""):
-            add = gdr.get(S.mws_uid.values[i], 0.0) or 0.0
+            # area brought in past the pit: graph drainage of the pit MWS less what the raster already holds there;
+            # max, not sum, along a path, so chained connectors (whose graph drainage nests) are not counted twice
+            add = max((gdr.get(S.mws_uid.values[i], 0.0) or 0.0) - np.nan_to_num(val[i] / scale), 0.0)
             j, k = i, 0
             while j >= 0 and k < 500000:
-                extra[j] += add
+                extra[j] = max(extra[j], add)
                 j, k = down[j], k + 1
         S["drainage_km2"] = np.nan_to_num(S.drainage_km2.values) + extra
     S["length_km"] = shapely.length(shapely.transform(S.geometry.values, lambda c: c * [111.32 *
@@ -379,6 +381,34 @@ def step_lines(a, out):
         if starts.get(nn) and next_outlet(starts[nn][0], down, S, outlet_node)[0] == gd[uu]:
             ok += 1
     log(f"after repair, outlets whose lines reach the graph's downstream outlet: {ok} of {tot} ({ok / max(tot, 1):.1%})")
+    # the graph's rule is "the first MWS entered whose outlet carries more water"; test that rule on the lines, with
+    # each line's MWS taken from the polygon holding its midpoint (independent of the outlet assignment)
+    fgb = Path(settings.CORE_ROOT) / settings.MWS_FGB
+    if fgb.exists():
+        poly = pyogrio.read_dataframe(fgb, columns=["uid"], bbox=box)
+        poly["uid"] = poly.uid.astype(str)
+        poly = poly.to_crs("EPSG:4326")
+        mids = shapely.line_interpolate_point(S.geometry.values, 0.5, normalized=True)
+        t = shapely.STRtree(poly.geometry.values)
+        ip, ig = t.query(mids, predicate="within")
+        pown = np.full(len(S), "", dtype=object)
+        pown[ip] = poly.uid.values[ig]
+        outv = dict(zip(g.uid, g.drainage_km2_raster.fillna(0)))
+        enter_ok = enter_tot = 0
+        for uu, nn in node_of.items():
+            if not gd.get(uu) or not starts.get(nn):
+                continue
+            enter_tot += 1
+            i, k, found = starts[nn][0], 0, ""
+            while i >= 0 and k < 20000:
+                w = pown[i]
+                if w and w != uu and outv.get(w, 0) > outv.get(uu, 0):
+                    found = w
+                    break
+                i, k = down[i], k + 1
+            enter_ok += found == gd[uu]
+        log(f"graph rule on the lines (first MWS entered with a larger outlet, by polygon): matches the graph for "
+            f"{enter_ok} of {enter_tot} ({enter_ok / max(enter_tot, 1):.1%})")
     log(f"top drainage on the repaired lines: {np.nanmax(S.drainage_km2):,.0f} km2; graph max "
         f"{g.drainage_km2_graph.max():,.0f} km2")
 
