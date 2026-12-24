@@ -1,6 +1,6 @@
 """Inventory of CoRE's drainage layers on the mount, before the drainage lines are repaired (read only).
 
-    .venv/bin/python derived/drainage_lines/inspect.py [--bbox 73.8,18.4,74.3,18.8] [--depth 4]
+    .venv/bin/python derived/drainage_lines/inspect_layers.py [--bbox 73.8,18.4,74.3,18.8] [--depth 4]
 
 1. Finds rasters and vectors under CORE_ROOT whose names suggest stream order, distance, flow direction or drainage,
    and prints their format, grid and value type.
@@ -289,6 +289,19 @@ def main():
         f = np.isfinite(ds)
         say(f"- distance `{path}`: range {np.nanmin(ds):.4g}-{np.nanmax(ds):.4g}, median {np.nanmedian(ds):.4g}; "
             f"on line cells median {np.nanmedian(ds[on & f]):.4g}")
+        near = (~on) & f & (edt <= cell * 1.5)
+        v = ds[near]
+        say(f"    - cells one step from a line (n {near.sum()}): CoRE value quantiles "
+            f"{np.round(np.nanpercentile(v, [5, 25, 50, 75, 95]), 1).tolist()} (one step is {cell:.1f} m, "
+            f"diagonal {cell * 2 ** 0.5:.1f} m)")
+        st1 = (~on) & f & np.isfinite(fpdist) & (fpdist <= cell * 1.5)
+        say(f"    - cells whose recovered flow path reaches a line in one step: CoRE value quantiles "
+            f"{np.round(np.nanpercentile(ds[st1], [5, 25, 50, 75, 95]), 1).tolist()}")
+        from scipy.stats import spearmanr
+        for name, ref in [("straight-line", edt), ("flow-path", fpdist)]:
+            mm = f & np.isfinite(ref) & ~on
+            if mm.sum() > 100:
+                say(f"    - Spearman with {name} distance: {spearmanr(ds[mm], ref[mm]).correlation:.3f}")
         for name, ref in [("straight-line", edt), ("flow-path", fpdist)]:
             mm = f & np.isfinite(ref) & ~on
             if mm.sum() > 100:
