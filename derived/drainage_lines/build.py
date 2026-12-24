@@ -36,7 +36,9 @@ Steps (--step; each reuses the previous one's output):
 Outputs (OUT_DIR/assets/drainage_lines/<tag>/, tag = basin_<code>, bbox or india):
   lines.parquet        GeoParquet: line_id, cat (CoRE), mws_uid, strahler, shreve, order_core, repair, drainage_km2,
                        start_node, end_node, length_km
-  repairs.csv          one row per MWS outlet: lines' next outlet, graph downstream, outcome
+  repairs.csv          one row per MWS outlet: lines' next outlet, graph downstream, outcome (outcome_after: after
+                       the graph-walk repair)
+  superseded.parquet   CoRE lines taken out of the network where the graph's path replaced them
   summary.txt          counts and checks
   stream_order/*.tif, distance/*.tif   COG tiles on the catchment raster's grid
 """
@@ -124,8 +126,13 @@ def split_at_outlets(g, L):
         target = g.drainage_km2_raster.values[idx_p] * scale
         miss = np.abs(np.log(np.maximum(acc_c, 0.01) / np.maximum(target, 0.01)))
         miss = np.where(np.isfinite(miss), miss, 99.0)
-        for p, l_, dd, mm in zip(idx_p, idx_l, d, miss):
-            key = (round(mm, 2), dd)
+        ordr = np.nan_to_num(L.ORDER.values[idx_l].astype(float))
+        for p, l_, dd, mm, oo in zip(idx_p, idx_l, d, miss, ordr):
+            # lines whose catchment is within a factor 2 of the outlet's: the highest Strahler order wins (below a
+            # confluence the main stem has the higher order than the streams that join it), then the closest
+            # catchment, then the nearest; lines further off in catchment come after all of these
+            ok2 = mm <= np.log(2.0)
+            key = (0, -oo, round(mm, 2), dd) if ok2 else (1, 0.0, round(mm, 2), dd)
             if p not in best or key < best[p][1]:
                 best[p] = (l_, key)
     cuts = defaultdict(list)
@@ -283,6 +290,153 @@ def repair(S, down, outlet_node, g):
     return R, C
 
 
+WALK_MAX_STEPS, WALK_JUMP = 50000, 30
+
+
+class _Cells:
+    """catchment raster values by global cell, read in 256-cell blocks"""
+
+    def __init__(self, m):
+        self.m, self.b = m, {}
+
+    def val(self, r, c):
+        k = (r // 256, c // 256)
+        if k not in self.b:
+            if len(self.b) > 3000:
+                self.b.clear()
+            self.b[k] = self.m.read_rc(k[0] * 256, k[0] * 256 + 256, k[1] * 256, k[1] * 256 + 256)[0]
+        return self.b[k][r - k[0] * 256, c - k[1] * 256]
+
+
+def graph_walk_repair(S, down, outlet_node, g, R):
+    """Option 2 (agreed 2026-12-24): where the lines from an MWS outlet reach another MWS than the graph names, the
+    graph's own path replaces them. From the outlet, walk the catchment raster as the graph did (the neighbour
+    carrying most water, within 3 cells; across a pit to the nearest cell carrying more, within 30) until the walk
+    meets a line owned by the graph's downstream MWS; that walk becomes a line (repair = graph_walk), joined to the
+    line it meets. The old way out of the outlet is superseded: each line below the outlet whose inflow all came by
+    that way (no other stream joins it) is taken out of the network and written to superseded.parquet."""
+    m = Mosaic(sorted(str(p) for p in (Path(settings.CORE_ROOT) / settings.CATCHMENT_RASTER_DIR).glob("*.tif")))
+    scale = float(json.loads((settings.asset_dir("mws_connectivity") / "meta.json").read_text())["raster_units_per_km2"])
+    V = _Cells(m)
+    node_of = {u: n for n, u in outlet_node.items()}
+    gd = dict(zip(g.uid, g.downstream.fillna("")))
+    outv = dict(zip(g.uid, g.drainage_km2_raster.fillna(0) * scale))
+    owner = S.mws_uid.values
+    starts, ups = defaultdict(list), defaultdict(list)
+    for i, s_ in enumerate(S.start_node.values):
+        starts[s_].append(i)
+    for i, j in enumerate(down):
+        if j >= 0:
+            ups[j].append(i)
+    todo = R.loc[R.outcome == "disagree (lines kept)", "uid"].tolist()
+    chains = {}
+    for u in todo:
+        first = starts.get(node_of[u], [])
+        if not first:
+            continue
+        ch, j = [first[0]], down[first[0]]
+        while j >= 0 and all(k in ch for k in ups[j]) and len(ch) < 100000:
+            ch.append(j)
+            j = down[j]
+        chains[u] = ch
+    cand = set().union(*chains.values()) if chains else set()
+    tree = shapely.STRtree(S.geometry.values)
+    joins, conns, sup, fail = defaultdict(list), [], set(), defaultdict(int)
+    for u in todo:
+        v = gd.get(u, "")
+        if u not in chains or not v:
+            fail["no outflow line"] += 1
+            continue
+        x0, y0 = (float(t) for t in node_of[u].split(","))
+        r, c = m.rc(x0, y0)
+        cur, lim = V.val(r, c), outv.get(v, 0) * 1.02 + 1
+        pts, hit = [(x0, y0)], None
+        for _ in range(WALK_MAX_STEPS):
+            if not np.isfinite(cur):
+                break
+            best, br, bc = cur, None, None
+            for rad in (1, 2, 3):
+                for dr in range(-rad, rad + 1):
+                    for dc in range(-rad, rad + 1):
+                        if max(abs(dr), abs(dc)) == rad:
+                            vv = V.val(r + dr, c + dc)
+                            if vv > best:
+                                best, br, bc = vv, r + dr, c + dc
+                if br is not None:
+                    break
+            if br is None:
+                win, _ = m.read_rc(r - WALK_JUMP, r + WALK_JUMP + 1, c - WALK_JUMP, c + WALK_JUMP + 1)
+                ok = np.where(np.isfinite(win) & (win > cur))
+                if not len(ok[0]):
+                    break
+                k = int(np.argmin((ok[0] - WALK_JUMP) ** 2 + (ok[1] - WALK_JUMP) ** 2))
+                br, bc, best = r + ok[0][k] - WALK_JUMP, c + ok[1][k] - WALK_JUMP, win[ok[0][k], ok[1][k]]
+            r, c, cur = br, bc, best
+            if cur > lim:
+                break  # past the graph's next outlet without meeting its lines
+            x, y = m.xy(r, c)
+            pts.append((x, y))
+            near = tree.query(shapely.Point(x, y), predicate="dwithin", distance=CELL_DEG)
+            near = [k for k in near if owner[k] == v and k not in cand]
+            if near:
+                p = shapely.Point(x, y)
+                hit = min(near, key=lambda k: S.geometry.values[k].distance(p))
+                break
+        if hit is None:
+            fail["walk did not meet the graph's next MWS lines"] += 1
+            continue
+        gk = S.geometry.values[hit]
+        d = gk.project(shapely.Point(pts[-1]))
+        jp = gk.interpolate(d)
+        joins[hit].append(d)
+        pts[-1] = (jp.x, jp.y)
+        conns.append(dict(u=u, hit=hit, d=d, pts=pts))
+        sup.update(chains[u])
+    # split the lines that walks join, at the join points
+    rows, node_at = [], {}
+    keep = [k for k in range(len(S)) if k not in sup]
+    cols = [c_ for c_ in S.columns if c_ not in ("geometry", "start_node", "end_node")]
+    for k in keep:
+        base = {c_: S[c_].values[k] for c_ in cols}
+        geom, s_node, e_node = S.geometry.values[k], S.start_node.values[k], S.end_node.values[k]
+        if k not in joins:
+            rows.append(dict(base, geometry=geom, start_node=s_node, end_node=e_node))
+            continue
+        length, prev_d, prev_node = geom.length, 0.0, s_node
+        for d in sorted(set(joins[k])):
+            if d <= 1e-12:
+                node_at[(k, d)] = s_node
+                continue
+            if d >= length - 1e-12:
+                node_at[(k, d)] = e_node
+                continue
+            if d - prev_d < 1e-12:
+                node_at[(k, d)] = prev_node
+                continue
+            p = geom.interpolate(d)
+            nk = node_key(p.x, p.y)
+            rows.append(dict(base, geometry=substring(geom, prev_d, d), start_node=prev_node, end_node=nk))
+            node_at[(k, d)] = nk
+            prev_d, prev_node = d, nk
+        rows.append(dict(base, geometry=substring(geom, prev_d, length), start_node=prev_node, end_node=e_node))
+    for cn in conns:
+        geom = shapely.LineString(cn["pts"]) if len(cn["pts"]) > 1 else None
+        if geom is None or geom.length == 0:
+            continue
+        rows.append(dict({c_: (np.nan if S[c_].dtype.kind == "f" else ("" if S[c_].dtype == object else -1))
+                          for c_ in cols}, geometry=geom, start_node=node_of[cn["u"]],
+                         end_node=node_at[(cn["hit"], cn["d"])], repair="graph_walk", mws_uid=cn["u"],
+                         cat=-1))
+    N = pd.DataFrame(rows)
+    N = N[(N.start_node != N.end_node) & (shapely.length(N.geometry.values) > 0)].reset_index(drop=True)
+    Sup = S.iloc[sorted(sup)].copy()
+    Sup["repair"] = "superseded"
+    log(f"graph-walk repair: {len(conns)} of {len(todo)} disagreeing outlets rerouted; {len(Sup)} CoRE lines "
+        f"superseded ({shapely.length(Sup.geometry.values).sum() * 111:.0f} km, about); not rerouted: "
+        f"{json.dumps(dict(fail))}")
+    return N, Sup
+
+
 def orders(S, down):
     n = len(S)
     ups = defaultdict(list)
@@ -323,6 +477,14 @@ def step_lines(a, out):
     if len(C):
         S = pd.concat([S, C.drop(columns=["carry_uid"])], ignore_index=True)
     down = topo(S)
+    Sup = pd.DataFrame()
+    if os.environ.get("DL_GRAPH_WALK", "1") == "1":
+        S, Sup = graph_walk_repair(S, down, outlet_node, g, R)
+        down = topo(S)
+        S["mws_uid"] = assign(S, down, outlet_node, g)
+        R2, _ = repair(S, down, outlet_node, g)
+        R = R.merge(R2[["uid", "outcome"]].rename(columns={"outcome": "outcome_after"}), on="uid", how="left")
+        log("after the graph-walk repair, outlet outcomes: " + json.dumps(R2.outcome.value_counts().to_dict()))
     S["strahler"], S["shreve"] = orders(S, down)
     # drainage at the lower end: raster there + graph drainage carried in by connectors upstream
     m = Mosaic(sorted(str(p) for p in (Path(settings.CORE_ROOT) / settings.CATCHMENT_RASTER_DIR).glob("*.tif")))
@@ -349,7 +511,7 @@ def step_lines(a, out):
     if len(C):
         gdr = dict(zip(g.uid, g.drainage_km2_graph))
         extra = np.zeros(len(S))
-        for i in np.flatnonzero(S.repair.values != ""):
+        for i in np.flatnonzero(~np.isin(S.repair.values, ["", "graph_walk"])):  # pit connectors only
             # area brought in past the pit: graph drainage of the pit MWS less what the raster already holds there;
             # max, not sum, along a path, so chained connectors (whose graph drainage nests) are not counted twice
             add = max((gdr.get(S.mws_uid.values[i], 0.0) or 0.0) - np.nan_to_num(val[i] / scale), 0.0)
@@ -366,6 +528,9 @@ def step_lines(a, out):
     gdf[["line_id", "cat", "mws_uid", "strahler", "shreve", "order_core", "repair", "drainage_km2", "start_node",
          "end_node", "length_km", "geometry"]].to_parquet(out / "lines.parquet", index=False)
     R.to_csv(out / "repairs.csv", index=False)
+    if len(Sup):
+        gpd.GeoDataFrame(Sup[["cat", "mws_uid", "order_core", "repair", "start_node", "end_node", "geometry"]],
+                         geometry="geometry", crs="EPSG:4326").to_parquet(out / "superseded.parquet", index=False)
     # checks
     orig = S.repair.values == ""
     same = np.mean(S.strahler.values[orig] == S.order_core.values[orig])
