@@ -29,8 +29,8 @@ Nothing in git holds data or keys. `.env` holds paths only, and key files are na
      JRC and the GRRR bucket need no key.
    - NASA Earthdata (`EARTHDATA_TOKEN_FILE`) is used only for the Pelletier thickness download (§5).
    Use the team's own accounts, not the ones used in the first run.
-4. **Raw data.** Copy the raw folders into the team's `DATA_DIR/raw/` (§3), so every dataset can be rebuilt without
-   downloading again.
+4. **Raw data.** The raw folders are on the mount (§3); point `DATA_DIR` there, so every dataset can be rebuilt
+   without downloading again.
 5. **Outputs onto the mount.** Copy the assets and the store (§3). After that, the mount is the reference copy.
 6. **First rerun by the team.** Run each dataset's `to_core.py` from the copied raw data, compare its summary lines
    with STATUS.md, and run the fetch scripts' `--sample` modes once to confirm downloads work from the team's
@@ -40,23 +40,37 @@ Nothing in git holds data or keys. `.env` holds paths only, and key files are na
 
 ## 3. Copying data
 
-Raw data to the team's folder (from the NFS machine; adjust the target):
+Everything goes to one folder on the CoRE mount, `/mnt/act4d/core_stack_data/water_datasets`: the raw downloads under
+`raw/` (same layout as `DATA_DIR/raw`, so the team can set `DATA_DIR` to this folder and rebuild any dataset without
+downloading again), and the two output forms beside it. Run on the NFS machine, as the user who can write to the
+mount, once the MI Census and CGWB rebuilds have finished (`logs/_mi6_raw.log` and `logs/_cgwb_raw.log` end with
+`EXIT 0`):
 
 ```
 SRC=/home/aseth/core-stack/hydrological-toolkit/groundwater-modelling/data/raw
-DST=/path/to/team/raw
-rsync -a $SRC/streamflow $SRC/jaldoot $SRC/external $DST/
-rsync -a $SRC/mi6 $SRC/cgwb $DST/                 # once they have been copied from the laptop (STATUS.md)
+OUT=/home/aseth/core-stack/useful-water-datasets/out
+DST=/mnt/act4d/core_stack_data/water_datasets
+
+mkdir -p $DST/raw/external && test -w $DST && echo "writable: $DST"
+
+# raw downloads, about 17 GB (the DEM tiles in external/dem belong to groundwater-modelling and are left out)
+rsync -a --info=progress2 $SRC/streamflow $SRC/jaldoot $SRC/mi6 $SRC/cgwb $SRC/core_stack $DST/raw/
+rsync -a --info=progress2 $SRC/external/gdw $SRC/external/hydrorivers $SRC/external/glofas_v4_params \
+      $SRC/external/pelletier_thickness $SRC/external/paddy_ssea $SRC/external/sugarcane_gedi $DST/raw/external/
+
+# standard (assets) and CoRE (store) forms, about 2.6 GB; the per-basin trial graph is left out
+rsync -a --info=progress2 --exclude mws_connectivity_basin_04 $OUT/assets $OUT/store $DST/
 ```
 
-Outputs to the CoRE mount (the per-basin trial graph is left out):
+Afterwards the folder holds `raw/`, `assets/` and `store/`. rsync copies only what changed, so the same commands
+bring the mount up to date after any rerun. For the team's own runs, set in `.env`:
+`DATA_DIR=/mnt/act4d/core_stack_data/water_datasets` (the code only reads `DATA_DIR/raw`) and `OUT_DIR` to a
+writable working folder, then copy `OUT_DIR/assets` and `OUT_DIR/store` to the mount as above.
 
-```
-SRC=/home/aseth/core-stack/useful-water-datasets/out
-rsync -a --exclude mws_connectivity_basin_04 $SRC/assets $SRC/store /mnt/act4d/core_stack_data/water_datasets/
-```
-
-The assets are about 2.2 GB and the store about 0.4 GB.
+What each raw folder holds: `streamflow/` CWC (India-WRIS), GRRR and Chuphal & Mishra; `jaldoot/`; `mi6/` (MI
+Census, data.gov.in); `cgwb/` (resource-assessment PDFs and tables); `core_stack/` (CoRE village tables used to match
+MI Census villages); `external/` GDW dams, HydroRIVERS, GloFAS parameters, Pelletier thickness, paddy and sugarcane
+maps.
 
 ## 4. Keeping the dynamic datasets current
 
