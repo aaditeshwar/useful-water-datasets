@@ -812,8 +812,8 @@ def main():
     ap.add_argument("--step", choices=["lines", "rasters", "store", "all"], default="all")
     ap.add_argument("--no-graph-walk", action="store_true", help="skip the graph-walk repair (for comparison)")
     ap.add_argument("--tag", default="", help="suffix for the output folder, e.g. _nowalk")
-    ap.add_argument("--walk-max-order", type=int, default=0,
-                    help="reroute only outlets whose outflow line has CoRE order at most this (0 = all)")
+    ap.add_argument("--walk-max-order", type=int, default=6,
+                    help="reroute only outlets whose outflow line has CoRE order at most this (default 6: CoRE's lines kept on larger rivers; 0 = all)")
     a = ap.parse_args()
     tag = f"basin_{a.basin}" if a.basin else ("bbox_" + "_".join(f"{v:g}" for v in a.bbox) if a.bbox else "india")
     global WALK_MAX_ORDER
