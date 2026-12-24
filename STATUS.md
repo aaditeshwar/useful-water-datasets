@@ -35,5 +35,12 @@ Output sizes: `out/assets` about 2.2 GB (most of it Chuphal & Mishra daily and t
 
 ## Fetch `--sample` tests (through the NFS machine's proxy)
 
-GDW (figshare), Chuphal & Mishra, paddy and sugarcane (Zenodo, licences read from the records), and GloFAS (JRC)
-work. CWC (India-WRIS), Jaldoot and GRRR are still to test.
+All work:
+- GDW (figshare), Chuphal & Mishra, paddy and sugarcane (Zenodo, licences read from the records), GloFAS (JRC).
+- CWC (India-WRIS): 124 rows for Shivamogga in December 2024. The sample asks for a past month, because WRIS
+  publishes with a lag.
+- Jaldoot: 83 wells for one block of post-monsoon 2026.
+- GRRR: 20 outlets × 31 days. `gcsfs`'s bucket lookup goes over gRPC, which the proxy does not pass, so the script
+  falls back to reading the same zarr over HTTPS. A gcsfs telemetry warning after `done` is harmless.
+
+The Pelletier download needs an Earthdata token and was not tested.
