@@ -41,6 +41,7 @@ Outputs (OUT_DIR/assets/drainage_lines/<tag>/, tag = basin_<code>, bbox or india
   stream_order/*.tif, distance/*.tif   COG tiles on the catchment raster's grid
 """
 import argparse
+import os
 import json
 import sys
 import time
@@ -459,7 +460,14 @@ def label_by_doubling(idx, seed_val):
         nxt = nn
     val = seed_val.ravel()[nxt]
     dist = np.where(np.isnan(val), np.nan, dist)
-    return val.reshape(n, m), dist.reshape(n, m)
+    # where an unresolved path ends: 1 = a cell with no higher-flow neighbour inside the window (pit or flat),
+    # 2 = the window's edge (its next cell lies outside), 0 = resolved
+    end = nxt.reshape(n, m)
+    why = np.zeros((n, m), dtype=np.int8)
+    un = np.isnan(val.reshape(n, m))
+    er, ec = end // m, end % m
+    why[un] = np.where(idx[er[un], ec[un]] < 0, 1, 2)
+    return val.reshape(n, m), dist.reshape(n, m), why
 
 
 def step_rasters(a, out, win=4096, halo=512):
@@ -474,7 +482,8 @@ def step_rasters(a, out, win=4096, halo=512):
     tree = shapely.STRtree(S.geometry.values)
     (out / "stream_order").mkdir(exist_ok=True)
     (out / "distance").mkdir(exist_ok=True)
-    stats = dict(cells=0, resolved=0)
+    stats = dict(cells=0, resolved=0, pit=0, edge=0)
+    touched = os.environ.get("DL_ALL_TOUCHED", "1") == "1"  # thicker lines: catch diagonal paths that slip past
     for r0 in range(R0, R1 + 1, win):
         for c0 in range(C0, C1 + 1, win):
             ra, rb, ca, cb = r0 - halo, r0 + win + halo, c0 - halo, c0 + win + halo
@@ -486,15 +495,17 @@ def step_rasters(a, out, win=4096, halo=512):
             if not len(ids):
                 continue
             lid = rasterize(((S.geometry.values[i], int(i) + 1) for i in ids), out_shape=acc.shape, transform=tr,
-                            fill=0, dtype="int32")
+                            fill=0, dtype="int32", all_touched=touched)
             order_of = np.concatenate([[np.nan], S.strahler.values.astype(float)])
             seed = np.where(lid > 0, order_of[lid], np.nan)
-            val, dist = label_by_doubling(recovered_d8(acc), seed)
+            val, dist, why = label_by_doubling(recovered_d8(acc), seed)
             core = (slice(halo, halo + win), slice(halo, halo + win))
             v, d, a_ = val[core], dist[core], acc[core]
             land = np.isfinite(a_)
             stats["cells"] += int(land.sum())
             stats["resolved"] += int((land & np.isfinite(v)).sum())
+            stats["pit"] += int((land & (why[core] == 1)).sum())
+            stats["edge"] += int((land & (why[core] == 2)).sum())
             ctr = m.transform(r0, c0)
             prof = dict(driver="GTiff", height=v.shape[0], width=v.shape[1], count=1, crs=m.crs, transform=ctr,
                         tiled=True, blockxsize=512, blockysize=512, compress="deflate")
@@ -505,7 +516,9 @@ def step_rasters(a, out, win=4096, halo=512):
                 f.write(np.where(np.isfinite(d), d, -1).astype("float32"), 1)
             log(f"window {name}: {land.sum()} land cells, {np.mean(np.isfinite(v[land])):.1%} labelled")
     log(f"rasters: {stats['resolved']} of {stats['cells']} land cells labelled "
-        f"({stats['resolved'] / max(stats['cells'], 1):.1%}); the rest drain out of their window or into a pit")
+        f"({stats['resolved'] / max(stats['cells'], 1):.1%}); unresolved paths end in a pit or flat inside the window: "
+        f"{stats['pit'] / max(stats['cells'], 1):.1%} of land cells, at the window's edge: "
+        f"{stats['edge'] / max(stats['cells'], 1):.1%} (all_touched={touched})")
 
 
 def step_store(a, out):

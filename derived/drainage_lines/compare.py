@@ -39,7 +39,7 @@ def main():
     cat = Mosaic(sorted(str(p) for p in (Path(settings.CORE_ROOT) / settings.CATCHMENT_RASTER_DIR).glob("*.tif")),
                  dtype="float32")
     k = a.step
-    T = dict(land=0, new=0, core=0, both=0, oeq=0, dboth=0, deq=0)
+    T = dict(land=0, new=0, core=0, both=0, oeq=0, dboth=0, deq=0, dstep=0)
     ratios, rows = [], []
     for f in sorted((out / "stream_order").glob("*.tif")):
         with rasterio.open(f) as s, rasterio.open(out / "distance" / f.name) as d:
@@ -56,7 +56,8 @@ def main():
         both = nl & cl
         dl = land & (nd >= 0) & np.isfinite(cd) & (cd >= 0)
         t = dict(land=land.sum(), new=nl.sum(), core=cl.sum(), both=both.sum(), oeq=(both & (no == co)).sum(),
-                 dboth=dl.sum(), deq=(dl & (np.abs(nd - cd) <= 1)).sum())
+                 dboth=dl.sum(), deq=(dl & (np.abs(nd - cd) <= 1)).sum(),
+                 dstep=(dl & (np.abs(nd - cd) <= 45)).sum())
         pos = dl & (nd > 0) & (cd > 0)
         if pos.any():
             ratios.append(np.median(nd[pos] / cd[pos]))
@@ -68,7 +69,8 @@ def main():
          f"- land cells sampled: {T['land']:,}",
          f"- labelled: rebuilt {pc(T['new'], T['land'])}, CoRE {pc(T['core'], T['land'])}",
          f"- stream order equal where both labelled: {pc(T['oeq'], T['both'])} of {T['both']:,}",
-         f"- distance equal within 1 m where both have one: {pc(T['deq'], T['dboth'])} of {T['dboth']:,}; median "
+         f"- distance equal within 1 m where both have one: {pc(T['deq'], T['dboth'])} of {T['dboth']:,}; within one "
+         f"step (45 m): {pc(T['dstep'], T['dboth'])}; median "
          f"ratio rebuilt/CoRE over tiles {np.median(ratios) if ratios else float('nan'):.3f}", "",
          "| tile | land | labelled rebuilt | labelled CoRE | order equal | distance equal |", "|---|---|---|---|---|---|"]
     for n, t in rows:
