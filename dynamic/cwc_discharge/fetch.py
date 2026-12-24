@@ -17,7 +17,7 @@ Updating: a district already saved is fetched again only from the day after its 
 today), and the new rows are appended. So the same command run monthly keeps the record current.
 
     .venv/bin/python dynamic/cwc_discharge/fetch.py --basin all [--start 2015-01-01] [--end YYYY-MM-DD]
-    .venv/bin/python dynamic/cwc_discharge/fetch.py --sample       # one district, 30 days, into out/sample/
+    .venv/bin/python dynamic/cwc_discharge/fetch.py --sample       # one district, December 2024, into out/sample/
 
 Output: DATA_DIR/raw/streamflow/wris/<basin>/<state>__<district>.csv (all rows as served, repeats removed),
         DATA_DIR/raw/streamflow/wris/<basin>/stations.csv (station code, name, lat, lon, rows, first, last day)
@@ -188,7 +188,8 @@ def main():
     start, end = date.fromisoformat(a.start), date.fromisoformat(a.end)
     if a.sample:
         dist = dist[dist.basin == "Krishna"].head(1) if (dist.basin == "Krishna").any() else dist.head(1)
-        start, end = end - timedelta(days=30), end
+        end = date(2024, 12, 31)  # India-WRIS publishes with a lag: a past month is sure to have data
+        start = end - timedelta(days=30)
     root = settings.raw_dir("streamflow/wris", a.sample)
     empty, failed, new_rows = [], [], 0
     for r in dist.itertuples(index=False):

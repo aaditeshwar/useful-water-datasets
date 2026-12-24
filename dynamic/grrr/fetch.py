@@ -35,8 +35,15 @@ OPTS = dict(token="anon", session_kwargs={"trust_env": True})
 
 
 def open_zarr(model, path):
-    return xr.open_zarr(store=f"gs://flood-forecasting/hydrologic_predictions/{model}/{path}", chunks=None,
-                        storage_options=OPTS)
+    """gs:// through gcsfs first; newer gcsfs looks the bucket up over gRPC, which an HTTP proxy does not pass, so
+    fall back to the same public objects over plain HTTPS (storage.googleapis.com), which honours http(s)_proxy."""
+    rel = f"flood-forecasting/hydrologic_predictions/{model}/{path}"
+    try:
+        return xr.open_zarr(store=f"gs://{rel}", chunks=None, storage_options=OPTS)
+    except Exception as e:  # noqa: BLE001
+        print(f"gs:// failed ({type(e).__name__}); reading over HTTPS", flush=True)
+        return xr.open_zarr(store=f"https://storage.googleapis.com/{rel}", chunks=None,
+                            storage_options={"client_kwargs": {"trust_env": True}})
 
 
 def last_saved_day(out):
