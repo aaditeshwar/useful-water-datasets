@@ -335,7 +335,9 @@ def graph_walk_repair(S, down, outlet_node, g, R):
         if not first:
             continue
         ch, j = [first[0]], down[first[0]]
-        while j >= 0 and all(k in ch for k in ups[j]) and len(ch) < 100000:
+        # stop at the next outlet node: the line leaving another MWS's outlet is that MWS's way out, keep it
+        while j >= 0 and all(k in ch for k in ups[j]) and S.start_node.values[j] not in outlet_node \
+                and len(ch) < 100000:
             ch.append(j)
             j = down[j]
         chains[u] = ch
