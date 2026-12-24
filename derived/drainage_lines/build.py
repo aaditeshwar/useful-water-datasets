@@ -344,6 +344,11 @@ def graph_walk_repair(S, down, outlet_node, g, R):
     cand = set().union(*chains.values()) if chains else set()
     tree = shapely.STRtree(S.geometry.values)
     joins, conns, sup, fail = defaultdict(list), [], set(), defaultdict(int)
+    vlines = defaultdict(list)
+    for k_, o_ in enumerate(owner):
+        if o_ and k_ not in cand:
+            vlines[o_].append(k_)
+    fails = []
     for u in todo:
         v = gd.get(u, "")
         if u not in chains or not v:
@@ -386,8 +391,18 @@ def graph_walk_repair(S, down, outlet_node, g, R):
                 hit = min(near, key=lambda k: S.geometry.values[k].distance(p))
                 break
         if hit is None:
-            fail["walk passed the graph's next outlet without meeting its lines" if np.isfinite(cur) and cur > lim
-                 else "walk ended in a pit or off the raster"] += 1
+            why = ("walk passed the graph's next outlet without meeting its lines" if np.isfinite(cur) and cur > lim
+                   else "walk ended in a pit or off the raster")
+            fail[why] += 1
+            # for diagnosis: how near the walk came to the next MWS's lines, and how many lines that MWS owns
+            path = shapely.LineString(pts) if len(pts) > 1 else shapely.Point(pts[0])
+            vl = vlines.get(v, [])
+            dmin = min((path.distance(S.geometry.values[k_]) for k_ in vl[:5000]), default=np.nan)
+            fails.append(dict(uid=u, graph_next=v, why=why, steps=len(pts), v_lines=len(vl),
+                              v_lines_in_chains=sum(1 for k_ in range(len(S)) if False),
+                              nearest_cells=dmin / CELL_DEG if np.isfinite(dmin) else np.nan,
+                              walk_end_value=cur, v_outlet_value=outv.get(v, np.nan),
+                              end_lon=pts[-1][0], end_lat=pts[-1][1]))
             continue
         gk = S.geometry.values[hit]
         d = gk.project(shapely.Point(pts[-1]))
@@ -438,6 +453,7 @@ def graph_walk_repair(S, down, outlet_node, g, R):
     log(f"graph-walk repair: {len(conns)} of {len(todo)} disagreeing outlets rerouted; {len(Sup)} CoRE lines "
         f"superseded ({shapely.length(Sup.geometry.values).sum() * 111:.0f} km, about); not rerouted: "
         f"{json.dumps(dict(fail))}")
+    graph_walk_repair.fails = pd.DataFrame(fails)
     return N, Sup
 
 
@@ -532,6 +548,13 @@ def step_lines(a, out):
     gdf[["line_id", "cat", "mws_uid", "strahler", "shreve", "order_core", "repair", "drainage_km2", "start_node",
          "end_node", "length_km", "geometry"]].to_parquet(out / "lines.parquet", index=False)
     R.to_csv(out / "repairs.csv", index=False)
+    fl = getattr(graph_walk_repair, "fails", pd.DataFrame())
+    if len(fl):
+        fl = fl.drop(columns=["v_lines_in_chains"])
+        fl.to_csv(out / "walk_fails.csv", index=False)
+        log(f"walk fails: next MWS owns no line {int((fl.v_lines == 0).sum())}; nearest approach to its lines, cells: "
+            f"median {fl.nearest_cells.median():.1f}, share within 5 cells {np.mean(fl.nearest_cells <= 5):.0%}, "
+            f"within 20 cells {np.mean(fl.nearest_cells <= 20):.0%}")
     if len(Sup):
         gpd.GeoDataFrame(Sup[["cat", "mws_uid", "order_core", "repair", "start_node", "end_node", "geometry"]],
                          geometry="geometry", crs="EPSG:4326").to_parquet(out / "superseded.parquet", index=False)
