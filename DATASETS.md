@@ -8,22 +8,23 @@ What each dataset is, where it comes from, how it is updated, and its two forms:
 All figures in the store are per micro-watershed (MWS), village or gauge, for all of India unless stated otherwise.
 The numbers in brackets refer to the list in groundwater-modelling's `docs/core_stack_issues.md` §9.
 
-The licence column reflects our reading of each source's own statement. **Check it before redistributing**,
-particularly the rows marked *check*.
+**Publishing.** All the sources are treated as open and publishable (decision of 24 December 2026). The CoRE
+team decides which raw and cleaned (asset) datasets to put on GEE. The CoRE-form datasets are derived from the raw
+ones and can be published. Cite each source as listed.
 
 | Folder | Dataset | Licence | Cadence |
 |---|---|---|---|
-| `derived/mws_connectivity` | MWS drainage graph from CoRE's single-flow catchment raster [1] | derived from CoRE layers | when CoRE's MWS or raster change |
+| `derived/mws_connectivity` | MWS drainage graph from CoRE's single-flow catchment raster [1] | derived from CoRE layers; HydroRIVERS (free, attribution) for pit links | when CoRE's MWS or raster change |
 | `static/dams_gdw` | Global Dam Watch v1.0 [3] | CC BY 4.0 | static (new GDW version) |
 | `static/chuphal_mishra` | Reconstructed streamflow 1951–2021 [5] | CC BY 4.0 | static |
 | `static/thickness_glofas` | Pelletier soil/regolith/sediment thickness; GloFAS v4 groundwater parameters [8] | NASA EOSDIS open data, cite; JRC open data (see its `copyright.txt`) | static |
 | `static/paddy` | Paddy rice 30 m, 2015 and 2024 [9] | CC BY 4.0 (Zenodo record) | new map years |
 | `static/sugarcane` | Sugarcane 10 m, 2019–2022 [9] | CC BY 4.0 (Zenodo record) | static |
 | `static/mi6` | 6th Minor Irrigation Census 2017-18 [10] | data.gov.in: Government Open Data Licence – India | static (next census) |
-| `static/cgwb` | CGWB Dynamic Ground Water Resources, 2022–2025 [11] | Government publication; no open licence stated: *check* | each new assessment (yearly) |
-| `dynamic/cwc_discharge` | CWC daily discharge via India-WRIS [2] | Hydro-Meteorological Data Dissemination Policy 2018: unclassified basins public; *check* redistribution terms | monthly |
+| `static/cgwb` | CGWB Dynamic Ground Water Resources, 2022–2025 [11] | Government publication; treated as open | each new assessment (yearly) |
+| `dynamic/cwc_discharge` | CWC daily discharge via India-WRIS [2] | Hydro-Meteorological Data Dissemination Policy 2018 (unclassified basins public); treated as open | monthly |
 | `dynamic/grrr` | Google Runoff Reanalysis & Reforecast [4] | CC BY 4.0 | each model run (a few a year) |
-| `dynamic/jaldoot` | Jaldoot well levels, May and October [6] | public portal, no licence stated: *check*; personal fields removed | twice a year |
+| `dynamic/jaldoot` | Jaldoot well levels, May and October [6] | public portal; treated as open; personal fields removed | twice a year |
 
 ---
 

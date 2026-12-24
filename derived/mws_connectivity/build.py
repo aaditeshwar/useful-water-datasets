@@ -17,7 +17,10 @@ Steps (each can be run alone with --step; outputs of a step are reused by the ne
            no loops. A path that finds no higher cell ends as "pit" (inside an MWS: closed basin or reservoir
            artefact) or "off_mws" (outside every MWS: the sea or a border); one that runs 5,000 cells (about 150 km)
            without meeting an MWS ends as "off_mws" too.
-  graph    Pits get CoRE's connectivity layer's downstream MWS where it has one and it closes no loop (the raster
+  graph    Pits on rivers above 100 km2 are then linked along HydroRIVERS (conditioned DEM; fetch_hydrorivers.py):
+           the reach that passes the pit's outlet is followed downstream to the first MWS that is not upstream of
+           the pit (source = hydrorivers).
+           Before that, pits get CoRE's connectivity layer's downstream MWS where it has one and it closes no loop (the raster
            stops accumulating at some big confluences, e.g. on the Ganga plain); with --dem-bridge (experimental, off by
            default: it misrouted basin 20 and did not reach the big Ganga pits) pits on rivers above 1,000 km2 are
            linked to a lower, larger MWS within 25 km; source = raster_walk, core_fallback or dem_bridge.
@@ -246,6 +249,76 @@ def step_walk(g, todo, o, files, out, workers):
 
 
 # ------------------------------------------------------------------ bridges over raster breaks
+HR_ZIP = "external/hydrorivers/HydroRIVERS_v10_as_shp.zip"
+HR_MIN_KM2 = 100.0     # pits on rivers at least this large (raster or graph drainage) are bridged
+HR_SNAP_KM = 3.0       # a HydroRIVERS reach must pass within this distance of the pit's outlet
+HR_STEPS = 400         # reaches followed downstream at most
+
+
+def hydrorivers_bridges(w, o, g, down, reaches):
+    """Pits on rivers above HR_MIN_KM2: snap the outlet to the HydroRIVERS reach within HR_SNAP_KM whose upstream
+    area best matches the pit's drainage, follow NEXT_DOWN, and link the pit to the first MWS the river enters that
+    is neither the pit nor upstream of it. HydroRIVERS (Lehner & Grill 2013) is built from a conditioned DEM, so it
+    crosses the flats where CoRE's raster stops. Returns {pit uid: downstream uid}; skipped when the file is absent."""
+    zf = settings.RAW / HR_ZIP
+    if not zf.exists():
+        log(f"HydroRIVERS not found ({zf}); pits stay as they are (run fetch_hydrorivers.py)")
+        return {}
+    import zipfile
+    shp = next(n for n in zipfile.ZipFile(zf).namelist() if n.endswith(".shp"))
+    x0, y0, x1, y1 = g.to_crs("EPSG:4326").total_bounds
+    hr = pyogrio.read_dataframe(f"/vsizip/{zf}/{shp}", columns=["HYRIV_ID", "NEXT_DOWN", "UPLAND_SKM"],
+                                bbox=(x0 - 1, y0 - 1, x1 + 1, y1 + 1))
+    hr = hr[hr.UPLAND_SKM >= HR_MIN_KM2 / 3].to_crs(g.crs).reset_index(drop=True)
+    log(f"HydroRIVERS: {len(hr)} reaches with upstream area >= {HR_MIN_KM2 / 3:.0f} km2 in the MWS extent")
+    pos = {rid: i for i, rid in enumerate(hr.HYRIV_ID.values)}
+    nxt = dict(zip(hr.HYRIV_ID.values, hr.NEXT_DOWN.values))
+    rtree = shapely.STRtree(hr.geometry.values)
+    ptree = shapely.STRtree(g.geometry.values)
+    puid = g.uid.values
+    oo = o.set_index("uid")
+    acc_area = {}
+    pits = w[(w.end == "pit") & (w.downstream == "")].uid
+    out, n_try, n_nosnap = {}, 0, 0
+    for u in pits:
+        if u not in oo.index or not np.isfinite(oo.at[u, "outlet_lon"]):
+            continue
+        A = oo.at[u, "outlet_value"] / 100.0  # hectares -> km2 (raster drainage at the outlet)
+        if not np.isfinite(A) or A < HR_MIN_KM2:
+            continue
+        n_try += 1
+        x, y = oo.at[u, "outlet_lon"], oo.at[u, "outlet_lat"]
+        kx, ky = 111.32 * math.cos(math.radians(y)), 110.57
+        d = HR_SNAP_KM
+        cand = rtree.query(shapely.box(x - d / kx, y - d / ky, x + d / kx, y + d / ky))
+        if not len(cand):
+            n_nosnap += 1
+            continue
+        up = hr.UPLAND_SKM.values[cand]
+        best = cand[np.argmin(np.abs(np.log(up / A)))]
+        rid, steps, hit = hr.HYRIV_ID.values[best], 0, None
+        while rid and rid in pos and steps < HR_STEPS and hit is None:
+            geom = hr.geometry.values[pos[rid]]
+            for k in range(0, 21):  # points along the reach, upstream end first
+                p = shapely.line_interpolate_point(geom, k / 20, normalized=True)
+                for j in ptree.query(p, predicate="within"):
+                    v = puid[j]
+                    if v != u and v in down and not reaches(v, u):
+                        hit = v
+                        break
+                if hit is not None:
+                    break
+            rid = nxt.get(rid, 0)
+            steps += 1
+        if hit is not None:
+            down[u] = hit  # later pits see this link in their loop checks
+            out[u] = hit
+    log(f"HydroRIVERS bridges: {len(out)} of {n_try} pits above {HR_MIN_KM2:.0f} km2 linked "
+        f"({n_nosnap} had no reach within {HR_SNAP_KM:.0f} km)")
+    return out
+
+
+
 os.environ.setdefault("GDAL_HTTP_TIMEOUT", "30")
 os.environ.setdefault("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
 os.environ.setdefault("CPL_VSIL_CURL_ALLOWED_EXTENSIONS", ".tif")
@@ -355,6 +428,11 @@ def step_graph(g, todo, o, w, root, out, crs, write_store=True):
     w["downstream"] = w.uid.map(down)
     w.loc[(w.end == "pit") & (w.downstream != ""), ["source", "end"]] = ["core_fallback", "mws"]
     log(f"pits linked by CoRE's connectivity layer: {n_fb}; skipped (would close a loop): {n_loop}")
+    hr = hydrorivers_bridges(w, o, g, down, reaches)
+    for u, v in hr.items():
+        down[u] = v
+    w["downstream"] = w.uid.map(down)
+    w.loc[w.uid.isin(hr), ["source", "end"]] = ["hydrorivers", "mws"]
     bridged = dem_bridges(w, o, down, reaches) if DEM_BRIDGE else {}
     for u, v in bridged.items():
         down[u] = v
