@@ -166,13 +166,14 @@ def main():
         for lc, v in LAYER.items():
             col = pick(attrs.columns, lc)
             lay = pd.to_numeric(attrs[col], errors="coerce") if col else pd.Series(np.nan, index=attrs.index)
-            attrs[v] = lay.fillna(pd.to_numeric(attrs.get(f"p_{v}"), errors="coerce"))
+            attrs[v] = lay.fillna(pd.to_numeric(attrs[f"p_{v}"], errors="coerce") if f"p_{v}" in attrs else np.nan)
         # domestic + industrial together, as the layer has it (2022-2024); else the sum of the parsed values
-        di = pd.to_numeric(attrs.get("p_extraction_dom"), errors="coerce").add(
-            pd.to_numeric(attrs.get("p_extraction_ind"), errors="coerce"), fill_value=0)
+        def col(c):  # a parsed column, or all NaN where that year has no parsed table
+            return pd.to_numeric(attrs[c], errors="coerce") if c in attrs else pd.Series(np.nan, index=attrs.index)
+        di = col("p_extraction_dom").add(col("p_extraction_ind"), fill_value=0)
         attrs["extraction_dom_ind"] = attrs["extraction_dom_ind"].fillna(di)
         for v in ("rech_rain", "rech_other"):
-            attrs[v] = pd.to_numeric(attrs.get(f"p_{v}"), errors="coerce")
+            attrs[v] = col(f"p_{v}")
         attrs.to_parquet(out / f"blocks_{y}.parquet", index=False)
         m = ov.merge(attrs, on="block_idx")
         for v, d in DEPTH.items():
