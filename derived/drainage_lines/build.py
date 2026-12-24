@@ -806,6 +806,7 @@ def main():
     ap.add_argument("--step", choices=["lines", "rasters", "store", "all"], default="all")
     a = ap.parse_args()
     tag = f"basin_{a.basin}" if a.basin else ("bbox_" + "_".join(f"{v:g}" for v in a.bbox) if a.bbox else "india")
+    tag += os.environ.get("DL_TAG", "")  # e.g. DL_TAG=_nowalk writes a side-by-side variant
     out = settings.asset_dir("drainage_lines") / tag
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
