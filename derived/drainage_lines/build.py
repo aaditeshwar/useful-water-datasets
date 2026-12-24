@@ -121,6 +121,9 @@ def split_at_outlets(g, L):
         length = geom.length
         prev_d, prev_node = 0.0, s_node
         for d, uid in sorted(cuts[k]):
+            if d - prev_d < 1e-9 and prev_d > 0:  # a second outlet at the same point: same node
+                outlet_node.setdefault(prev_node, uid)
+                continue
             if d >= length - 1e-12:  # outlet at the line's end: the end node is the outlet
                 outlet_node[e_node] = outlet_node.get(e_node, uid)
                 continue
@@ -134,6 +137,7 @@ def split_at_outlets(g, L):
             prev_d, prev_node = d, nk
         rows.append(dict(base, geometry=substring(geom, prev_d, length), start_node=prev_node, end_node=e_node))
     S = pd.DataFrame(rows)
+    S = S[(S.start_node != S.end_node) & (shapely.length(S.geometry.values) > 0)].reset_index(drop=True)
     log(f"outlets on a line: {len(best)} of {len(g)} MWS; lines after splitting: {len(S)}")
     return S, outlet_node
 
@@ -142,7 +146,7 @@ def topo(S):
     starts = defaultdict(list)
     for i, s in enumerate(S.start_node.values):
         starts[s].append(i)
-    down = np.array([starts[e][0] if starts.get(e) else -1 for e in S.end_node.values])
+    down = np.array([next((j for j in starts.get(e, []) if j != i), -1) for i, e in enumerate(S.end_node.values)])
     return down
 
 
@@ -229,6 +233,29 @@ def repair(S, down, outlet_node, g):
             outcome = "disagree (lines kept)"
         rows.append(dict(uid=u, lines_next=v_lines, graph_next=v_graph, graph_source=src.get(u, ""), outcome=outcome))
     R = pd.DataFrame(rows)
+
+    def chain(x, n=400):
+        out = []
+        while x and len(out) < n:
+            out.append(x)
+            x = gd.get(x, "")
+        return out
+    dis = R.outcome == "disagree (lines kept)"
+    kinds = []
+    for r in R[dis].itertuples():
+        below_graph = chain(r.graph_next)
+        below_lines = chain(r.lines_next)
+        if r.lines_next in below_graph:
+            kinds.append("lines skip the graph's next MWS (reach one further down)")
+        elif r.graph_next in below_lines:
+            kinds.append("lines reach an MWS the graph puts above the graph's next MWS")
+        elif set(below_graph[:50]) & set(below_lines[:50]):
+            kinds.append("lines and graph rejoin further down (side branch)")
+        else:
+            kinds.append("lines go to another river")
+    R.loc[dis, "outcome_detail"] = kinds
+    if dis.any():
+        log("disagreements: " + json.dumps(pd.Series(kinds).value_counts().to_dict()))
     # an end node can be reached from several MWS: keep one connector per end node
     C = pd.DataFrame(conns).drop_duplicates("start_node") if conns else pd.DataFrame()
     log("outlet outcomes: " + json.dumps(R.outcome.value_counts().to_dict()))
@@ -282,8 +309,10 @@ def step_lines(a, out):
     scale = float(meta["raster_units_per_km2"])
     ends = shapely.get_point(S.geometry.values, -1)
     ex, ey = shapely.get_x(ends), shapely.get_y(ends)
-    rr, cc = zip(*[m.rc(x, y) for x, y in zip(ex, ey)])
-    rr, cc = np.array(rr), np.array(cc)
+    okp = np.isfinite(ex) & np.isfinite(ey)
+    ex, ey = np.where(okp, ex, m.X0), np.where(okp, ey, m.Y0)
+    rr = np.floor((m.Y0 - ey) / m.ry).astype(np.int64)
+    cc = np.floor((ex - m.X0) / m.rx).astype(np.int64)
     val = np.full(len(S), np.nan)
     for r0 in range(0, len(S), 200000):  # read cell by cell through small windows grouped by block
         sl = slice(r0, r0 + 200000)
@@ -291,6 +320,7 @@ def step_lines(a, out):
                                           "i": np.arange(r0, min(r0 + 200000, len(S)))}).groupby(["br", "bc"]).i:
             blk, _ = m.read_rc(br * 512, br * 512 + 512, bc * 512, bc * 512 + 512)
             val[ix.values] = blk[rr[ix.values] - br * 512, cc[ix.values] - bc * 512]
+    val[~okp] = np.nan
     S["drainage_km2"] = val / scale
     if len(C):
         gdr = dict(zip(g.uid, g.drainage_km2_graph))
