@@ -5,7 +5,7 @@ groundwater-modelling (`DATA_DIR` pointed there). The fetch scripts' `--sample` 
 
 | Dataset | Written | Checks |
 |---|---|---|
-| MWS graph (`derived/mws_connectivity`) | 259,461 MWS routed. Links: 255,452 by the raster walk, 55 from CoRE's layer at pits. Ends: 3,070 pits, 884 off the MWS cover | No loops. 92.9% of the 27,108 MWS over 1,000 km² are within ±25% of the raster drainage. Krishna: 94%. Godavari and Krishna are whole (about 301,000 and 253,000 km²). Agrees with CoRE's layer on 84.6% of links. **The Ganga is broken** (see below) |
+| MWS graph (`derived/mws_connectivity`) | 259,461 MWS routed. Links: 255,452 by the raster walk, 483 along HydroRIVERS at pits, 55 from CoRE's layer at pits. Ends: 2,587 pits, 884 off the MWS cover | No loops. 90.0% of the 27,108 MWS over 1,000 km² are within ±25% of the raster drainage (the raster stops at pits, so the graph now exceeds it below them). Against HydroRIVERS' upstream areas: graph 77%, raster 79% within ±25%. Godavari, Krishna and Ganga are whole (about 302,000, 253,000 and 684,000 km², the Ganga to Farakka; HydroRIVERS 930,000 km² there, Nepal included). Agrees with CoRE's layer on 84.6% of links |
 | Dams (GDW) | 7,097 dams placed: 6,064 ok, 441 check, 592 poor. 6,205 MWS with a dam, 39,525 with one upstream | Placed by catchment area on the routing chain |
 | CWC discharge | 90 gauges (2015–2024), 198,853 gauge-days. Baseflow for 84 gauges: 754 gauge-years, 442 with ≥ 80% coverage. 23,750 MWS with a gauge downstream | Placement: 89 ok, 1 by river cell |
 | GRRR | 50,342 outlets with flow; 25,280 placed (22,489 ok); 9,510 flagged regulated; 18,156 MWS with flow (static, annual, seasonal) | 25,062 outlets have no MWS within 5 km; most of them are probably in neighbouring countries in the download box |
@@ -21,14 +21,15 @@ Output sizes: `out/assets` about 2.2 GB (most of it Chuphal & Mishra daily and t
 
 ## Open issues
 
-1. **Ganga routing.** CoRE's single-flow raster stops accumulating at the big confluences on the Ganga plain
-   (groundwater-modelling `docs/core_stack_issues.md` §6a). The largest Ganga drainage is about 184,000 km², against
-   790,000 km² of MWS in the basin. CoRE's connectivity layer does not link these pits. A DEM-bridge rule was tried and
-   is off by default (`--dem-bridge`): it did not reach the big pits and it misrouted basin 20. The options are
-   HydroRIVERS links at pits, our own flow accumulation, or CoRE recomputing the raster.
-2. **19,999 MWS are not in the basin tehsil table** (`tehsil_subbasin_mws`), so the store leaves them out; the
+1. **Pits in the raster (Ganga fixed).** CoRE's single-flow raster stops accumulating at the big confluences on the
+   Ganga plain (groundwater-modelling `docs/core_stack_issues.md` §6a). Pits on rivers above 100 km² are now linked
+   along HydroRIVERS (483 of 707 linked, in repeated rounds), which carries the Ganga to Farakka. 2,587 MWS still end
+   in a pit, mostly small; basins 01 (Indus), 20 and 2B agree least with HydroRIVERS (47-62%). The lasting fix is for
+   CoRE to recompute the raster with depressions filled (HANDOVER.md §5). A DEM-bridge rule was tried earlier and is
+   off by default (`--dem-bridge`).
+2. **19,400 MWS are not in the basin tehsil table** (`tehsil_subbasin_mws`), so the store leaves them out; the
    assets include them. Which MWS these are is not yet known.
-3. **CGWB and MI Census raw files are only on the laptop.** `to_core` used tables parsed earlier, from
+3. **CGWB and MI Census raw files are only on the laptop** (still to copy, 24 December). `to_core` used tables parsed earlier, from
    groundwater-modelling `data/processed`. To rerun from the PDFs and CSVs, copy `data/raw/cgwb` and `data/raw/mi6`
    from the laptop.
 4. **Licences:** all sources are treated as open and publishable (DATASETS.md).
@@ -43,4 +44,4 @@ All work:
 - GRRR: 20 outlets × 31 days. `gcsfs`'s bucket lookup goes over gRPC, which the proxy does not pass, so the script
   falls back to reading the same zarr over HTTPS. A gcsfs telemetry warning after `done` is harmless.
 
-The Pelletier download needs an Earthdata token and was not tested.
+The Pelletier download needs an Earthdata token (HANDOVER.md §2) and has not been tested yet.

@@ -22,7 +22,8 @@ Code that fetches, standardises and summarises water datasets for the CoRE Stack
    - An MWS that crosses tehsils appears in each tehsil's file, as in SEFT. Tehsils come from the basin tables
      on the CoRE mount.
 
-The datasets, their sources, licences and update cadence are in [DATASETS.md](DATASETS.md).
+The datasets, their sources, licences and update cadence are in [DATASETS.md](DATASETS.md). How to take the repository over and
+keep it running: [HANDOVER.md](HANDOVER.md); results and open issues: [STATUS.md](STATUS.md).
 
 ## Layout
 
