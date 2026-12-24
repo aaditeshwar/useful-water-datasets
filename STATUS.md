@@ -14,8 +14,8 @@ groundwater-modelling (`DATA_DIR` pointed there). The fetch scripts' `--sample` 
 | Paddy | 2015: 220,691 km² in 170,777 MWS. 2024: 313,370 km² in 150,865 MWS | |
 | Sugarcane | 217,715 km² in 222,230 MWS | |
 | Chuphal & Mishra | 9,579 reaches, monthly flow (852 months), daily flow 1951–2021 (one file a year) | The time units do not decode as written, so dates are rebuilt from 1951. Reach id = position + 1, checked against `seg_id`. Not yet matched to MWS |
-| MI Census | 12,096 CoRE villages, 5,321 MWS (tehsils with CoRE village tables only) | Matched by name per tehsil (score ≥ 85) |
-| CGWB | 2022–2025 per MWS. Blocks matched to the parsed reports where the state has one: 2023 89%, 2024 84%, 2025 89% | 2022 comes from the block layer alone; the 2025 layer has no irrigation values, so 2025 relies on the reports. Median irrigation extraction is 33–46 mm |
+| MI Census | 12,096 CoRE villages, 5,321 MWS (tehsils with CoRE village tables only). Rebuilt from the raw MI Census files on 24 December: same counts | Matched by name per tehsil (score ≥ 85) |
+| CGWB | 2022–2025 per MWS, rebuilt from the raw assessment PDFs on 24 December (18,995 assessment units parsed; 98.8% agree with the block layer). Blocks matched to the parsed reports where the state has one: 2023 89%, 2024 84%, 2025 89% | 2022 comes from the block layer alone; the 2025 layer has no irrigation values, so 2025 relies on the reports. Median irrigation extraction is 33–46 mm |
 
 Output sizes: `out/assets` about 2.2 GB (most of it Chuphal & Mishra daily and the paddy COGs); `out/store` 414 MB.
 
@@ -27,9 +27,10 @@ Output sizes: `out/assets` about 2.2 GB (most of it Chuphal & Mishra daily and t
    in a pit, mostly small; basins 01 (Indus), 20 and 2B agree least with HydroRIVERS (47-62%). The lasting fix is for
    CoRE to recompute the raster with depressions filled (HANDOVER.md §5). A DEM-bridge rule was tried earlier and is
    off by default (`--dem-bridge`).
-2. **19,400 MWS are not in the basin tehsil table** (`tehsil_subbasin_mws`), so the store leaves them out; the
+2. **19,400–20,000 MWS are not in the basin tehsil table** (19,400 of the routed MWS, 19,999 of all 260,149) (`tehsil_subbasin_mws`), so the store leaves them out; the
    assets include them. Which MWS these are is not yet known.
-3. **CGWB and MI Census raw files are only on the laptop** (still to copy, 24 December). `to_core` used tables parsed earlier, from
+3. ~~CGWB and MI Census raw files only on the laptop~~: copied to the NFS machine and both datasets rebuilt from
+   them (24 December), with the same results. `to_core` used tables parsed earlier, from
    groundwater-modelling `data/processed`. To rerun from the PDFs and CSVs, copy `data/raw/cgwb` and `data/raw/mi6`
    from the laptop.
 4. **Licences:** all sources are treated as open and publishable (DATASETS.md).
@@ -44,4 +45,5 @@ All work:
 - GRRR: 20 outlets × 31 days. `gcsfs`'s bucket lookup goes over gRPC, which the proxy does not pass, so the script
   falls back to reading the same zarr over HTTPS. A gcsfs telemetry warning after `done` is harmless.
 
-The Pelletier download needs an Earthdata token (HANDOVER.md §2) and has not been tested yet.
+Pelletier: works with an Earthdata token (HANDOVER.md §2) from ORNL DAAC's bundle address; the old `comp/` path
+answers 404.
