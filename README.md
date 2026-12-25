@@ -31,7 +31,7 @@ keep it running: [HANDOVER.md](HANDOVER.md); results and open issues: [STATUS.md
 common/            settings (.env), the store writer, raster and MWS helpers
 static/<dataset>/  datasets that do not change (or change rarely): fetch.py, standardise.py, to_core.py
 dynamic/<dataset>/ datasets refreshed regularly: fetch.py (incremental: only what is new), standardise.py, to_core.py
-derived/<dataset>/ layers computed from CoRE's own base layers (the MWS drainage graph; later the drainage lines)
+derived/<dataset>/ layers computed from CoRE's own base layers (the MWS drainage graph, the repaired drainage lines)
 tests/             unit tests on small synthetic inputs (pytest)
 scripts/run_bg.sh  starts long jobs in the background with a log (logs/_NAME.log)
 ```
@@ -75,7 +75,7 @@ See [DATASETS.md](DATASETS.md) for each dataset's source, licence, update cadenc
 | `dynamic/cwc_discharge` | CWC daily discharge, baseflow, and gauge regulation |
 | `dynamic/grrr` | Google's GRRR modelled flow, for ungauged rivers |
 | `dynamic/jaldoot` | Jaldoot May and October well levels |
-| `derived/drainage_lines` | (planned) a repaired drainage-line layer |
+| `derived/drainage_lines` | CoRE's drainage lines repaired to agree with the MWS graph, order recomputed; per-MWS `dline` stats (Krishna; rasters wait for SRTM flow directions) |
 
 ## Order of runs
 

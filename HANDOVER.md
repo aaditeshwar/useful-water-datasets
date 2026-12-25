@@ -137,7 +137,18 @@ sh scripts/run_bg.sh graph_YYYYMMDD '.venv/bin/python derived/mws_connectivity/b
    `drainage_km2_graph`, `source`) as CoRE's connectivity layer, or serve it through the API next to the current one.
 3. Add the 19,400 MWS that are missing from `tehsil_subbasin_mws` (STATUS.md, open issue 2), so the store covers them.
 
-The drainage lines (`derived/drainage_lines`) are planned but not built; the README there has the plan.
+**Drainage lines** (`derived/drainage_lines`, README there): CoRE's lines are repaired so that the lines leaving each
+MWS reach the MWS the graph names (connectors at line ends, a raster walk where lines and graph disagree, rivers above
+order 6 left as CoRE drew them), stream order is recomputed, and per-MWS stats are stored (alias `dline`). Built for
+the Krishna (19,816 MWS; 16,422 outlets agree with the graph) and tested on a Ganga box with long pits (main stem
+carried through within 1% of the graph's drainage). Rerun after the graph:
+
+```
+sh scripts/run_bg.sh dlines_YYYYMMDD '.venv/bin/python derived/drainage_lines/build.py --basin 04 --step lines --walk-max-order 6 && .venv/bin/python derived/drainage_lines/build.py --basin 04 --step store'
+```
+
+The stream-order and distance rasters are not delivered until flow directions come from SRTM 1″ (the catchment raster
+alone leaves flats and pits); pan-India lines and stats run basin by basin.
 
 ## 6. Publishing
 
@@ -162,4 +173,4 @@ Keep `store/manifest.json` with the store: it gives every column's source, unit 
 
 See STATUS.md, "Open issues". In short: the remaining pits outside the Ganga, the 19,400 MWS missing from the tehsil
 table, the meaning of Pelletier's average-thickness layer, matching Chuphal & Mishra's reaches to MWS, the drainage
-lines, and rerunning CGWB and MI Census from their raw files once those are copied.
+lines beyond the Krishna (and their rasters), and rerunning CGWB and MI Census from their raw files once those are copied.
