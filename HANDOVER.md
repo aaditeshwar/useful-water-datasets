@@ -140,7 +140,7 @@ sh scripts/run_bg.sh graph_YYYYMMDD '.venv/bin/python derived/mws_connectivity/b
 **Drainage lines** (`derived/drainage_lines`, README there): CoRE's lines are repaired so that the lines leaving each
 MWS reach the MWS the graph names (connectors at line ends, a raster walk where lines and graph disagree, rivers above
 order 6 left as CoRE drew them), stream order is recomputed, and per-MWS stats are stored (alias `dline`). Built for
-the Krishna (19,816 MWS; 16,422 outlets agree with the graph) and tested on a Ganga box with long pits (main stem
+the Krishna (19,789 MWS; 16,321 outlets agree with the graph; no loops) and tested on a Ganga box with long pits (main stem
 carried through within 1% of the graph's drainage). Rerun after the graph:
 
 ```

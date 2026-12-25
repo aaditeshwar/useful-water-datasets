@@ -48,7 +48,7 @@ flow directions from SRTM 1″ with the repaired lines burned in (plan B6).
 .venv/bin/python derived/drainage_lines/build.py --basin 04 --step lines --walk-max-order 6   # Krishna, ~9 min
 .venv/bin/python derived/drainage_lines/build.py --basin 04 --step store
 .venv/bin/python derived/drainage_lines/build.py --bbox 83.5,25.0,88.5,26.5 --step lines        # Ganga test box
-python -m pytest -q tests/test_drainage_lines.py                                                # 17 tests
+python -m pytest -q tests/test_drainage_lines.py                                                # 19 tests
 ```
 
 Outputs in `OUT_DIR/assets/drainage_lines/<tag>/` (tag = `basin_<code>`, bbox or `india`): `lines.parquet`,
@@ -56,18 +56,25 @@ Outputs in `OUT_DIR/assets/drainage_lines/<tag>/` (tag = `basin_<code>`, bbox or
 
 ## Results (25 December 2026)
 
-- **Krishna (basin 04):** 19,816 MWS in the store. Outlets whose lines reach the graph's next MWS: 15,917 directly,
-  505 through an outlet the graph routes into it; 3,183 still disagree (mostly large rivers left to CoRE's lines,
-  and walks that pass the next outlet without meeting its lines); 155 whose graph target has no outlet on a line;
-  56 without an outlet on a line. 23 MWS have drainage density above 20 km/km² (tiny MWS or duplicated lines: check).
+- **Krishna (basin 04):** 19,789 MWS in the store. Outlets whose lines reach the graph's next MWS: 15,818 directly,
+  503 through an outlet the graph routes into it; 3,181 still disagree (mostly large rivers left to CoRE's lines,
+  and walks that pass the next outlet without meeting its lines); 164 whose graph target has no outlet on a line;
+  83 where lines and graph both end; 7 that join their river just below the target's outlet; 33 without an outlet
+  on a line. The graph walk rerouted 4,210 outlets and refused 47 that would have closed a ring. No lines in loops
+  (203 in 9 rings before the ring guard). By polygon, the lines enter the graph's next MWS for 90.4%. 25 MWS have
+  drainage density above 20 km/km² (tiny MWS or duplicated lines: check).
 - **Ganga test box** (83.5–88.5 °E, 25.0–26.5 °N; 6,119 MWS, 313,956 lines; long pits): outlets agreeing with the
   graph rise from 3,966 to 4,380 (76.9% of the 5,696 with a downstream MWS); by polygon, the lines enter the graph's
   next MWS for 92.1%; the largest drainage on the lines is within 1% of the graph's (688,142 against 682,773 km²),
   so the main stem carries through the bridged pits. Orders on the big rivers come out lower than CoRE's (the box
-  cuts off upstream tributaries; judge orders only on whole basins); 22 lines sit in loops (order 0).
+  cuts off upstream tributaries; judge orders only on whole basins). After the ring guard: 4,375 agree, 1 joins just
+  below, 4 walks refused, no loops (22 lines in one ring before, closed by a connector from the box edge back up).
 
 ## Limits
 
+- **Ring guard** (25 December): no connector is added back up to an outlet whose own lines already flow past the end
+  ("joins just below the target's outlet"), and the graph walk never joins a line that flows back to the MWS's own
+  outlet; both would close a ring (order 0 on every line in it).
 - Where the raster walk passes the graph's next outlet without meeting its lines, the lines are kept and counted.
 - Orders are only right on whole basins (a box or basin cut misses upstream tributaries).
 - Rasters wait for SRTM flow directions (B6).
