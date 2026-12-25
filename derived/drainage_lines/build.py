@@ -226,6 +226,18 @@ def next_outlet(start_line, down, S, outlet_node, limit=200000):
     return "", S.end_node.values[i] if i >= 0 else ""
 
 
+def reaches(start_lines, node, down, S, limit=200000):
+    """True if following the lines downstream from any of start_lines passes through `node` (start or end)"""
+    sn, en = S.start_node.values, S.end_node.values
+    for j in start_lines:
+        k = 0
+        while j >= 0 and k < limit:
+            if sn[j] == node or en[j] == node:
+                return True
+            j, k = down[j], k + 1
+    return False
+
+
 def repair(S, down, outlet_node, g):
     node_of = {u: n for n, u in outlet_node.items()}
     xy = {n: tuple(float(v) for v in n.split(",")) for n in node_of.values()}
@@ -244,6 +256,12 @@ def repair(S, down, outlet_node, g):
             v_lines, end = "", n
         if v_lines == v_graph and v_lines:  # (both empty is "both end" below; caught by a test, 2026-12-25)
             outcome = "agree"
+        elif not v_lines and v_graph and v_graph in node_of and \
+                reaches(starts.get(node_of[v_graph], []), end, down, S):
+            # the target's own lines already flow down to this end (the MWS joins its river just below the target's
+            # outlet): a connector back up to the target would close a ring (2026-12-25: 9 rings, 203 lines, in the
+            # Krishna; one at the Ganga box edge)
+            outcome = "joins just below the target's outlet"
         elif not v_lines and v_graph and v_graph in node_of:
             outcome = "connector"
             ex, ey = (float(v) for v in end.split(","))
@@ -367,7 +385,7 @@ def graph_walk_repair(S, down, outlet_node, g, R):
         x0, y0 = (float(t) for t in node_of[u].split(","))
         r, c = m.rc(x0, y0)
         cur, lim = V.val(r, c), outv.get(v, 0) * 1.02 + 1
-        pts, hit = [(x0, y0)], None
+        pts, hit, ring = [(x0, y0)], None, False
         for _ in range(WALK_MAX_STEPS):
             if not np.isfinite(cur):
                 break
@@ -410,9 +428,16 @@ def graph_walk_repair(S, down, outlet_node, g, R):
                     key = (-o_k, S.geometry.values[k].distance(p))
                     if best_key is None or key < best_key:
                         best_k, best_key = k, key
+                if best_k is not None and reaches([best_k], node_of[u], down, S):
+                    # the line met flows down to this MWS's own outlet: joining it would close a ring
+                    fail["met line flows back to the outlet (ring)"] += 1
+                    ring = True
+                    break
                 if best_k is not None:
                     hit = best_k
                     break
+        if hit is None and ring:
+            continue
         if hit is None:
             why = ("walk passed the graph's next outlet without meeting its lines" if np.isfinite(cur) and cur > lim
                    else "walk ended in a pit or off the raster")

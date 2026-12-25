@@ -313,3 +313,25 @@ def test_disagreement_is_kept_and_classified(b):
     assert r.outcome == "disagree (lines kept)" and r.lines_next == "W"
     assert r.outcome_detail == "lines go to another river"
     assert len(C) == 0
+
+
+def test_no_connector_back_up_to_a_target_whose_lines_already_pass_the_end(b):
+    # U's lines end at E; the graph says U -> V, but V's own line (B -> E) already flows down to E: a connector E -> B
+    # would close a ring
+    A, E, B = "0.0,1.0", "1.0,1.0", "1.0,3.0"
+    S = pd.DataFrame({"start_node": [A, B], "end_node": [E, E], "cat": [1, 2], "order_core": [1.0, 2.0],
+                      "geometry": [shapely.LineString([(0, 1), (1, 1)]), shapely.LineString([(1, 3), (1, 1)])],
+                      "mws_uid": ["U", "V"]})
+    g = pd.DataFrame({"uid": ["U", "V"], "downstream": ["V", ""], "source": ["raster_walk", ""]})
+    R, C = b.repair(S, [-1, -1], {A: "U", B: "V"}, g)
+    assert R.set_index("uid").outcome["U"] == "joins just below the target's outlet"
+    assert len(C) == 0
+
+
+def test_graph_walk_does_not_join_a_line_that_flows_back_to_the_outlet(walk_case):
+    b, S, down, outlet_node, g, R, (out_u, v0) = walk_case
+    # V's line flows on to U's outlet node: joining it would make a ring
+    S = S.copy()
+    S.loc[2, "end_node"] = out_u
+    N, Sup = b.graph_walk_repair(S, down, outlet_node, g, R)
+    assert (N.repair == "graph_walk").sum() == 0 and len(Sup) == 0
