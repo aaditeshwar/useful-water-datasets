@@ -242,7 +242,7 @@ def repair(S, down, outlet_node, g):
             v_lines, end = next_outlet(first[0], down, S, outlet_node)
         else:  # the outlet node is the end of the network
             v_lines, end = "", n
-        if v_lines == v_graph:
+        if v_lines == v_graph and v_lines:  # (both empty is "both end" below; caught by a test, 2026-12-25)
             outcome = "agree"
         elif not v_lines and v_graph and v_graph in node_of:
             outcome = "connector"

@@ -157,3 +157,159 @@ def test_split_cuts_the_line_at_the_outlet(snap):
     node = next(iter(outlet_node))
     assert (S.end_node == node).sum() == 1 and (S.start_node == node).sum() == 1
     assert abs(shapely.length(S.geometry.values).sum() - 0.01) < 1e-9
+
+
+# --- graph walk (Option 2) on a synthetic catchment raster -------------------------------------------------------
+#
+#   row 0:   P ----(l1, owned by W)---- Q           CoRE's lines leave U's outlet northwards (l0, l1) to MWS W,
+#   row 2:   U-outlet . . . . . V-line (l2) ->       but the graph says U drains to V; the raster's flow runs east
+#
+class _WalkMosaic:
+    """a catchment raster in CELL_DEG cells, origin at (0, top); NaN outside"""
+
+    def __init__(self, a, cd):
+        self.a, self.cd, self.top = a, cd, a.shape[0] * cd
+
+    def rc(self, x, y):
+        return int((self.top - y) / self.cd), int(x / self.cd)
+
+    def xy(self, r, c):
+        return (c + 0.5) * self.cd, self.top - (r + 0.5) * self.cd
+
+    def read_rc(self, r0, r1, c0, c1):
+        out = np.full((r1 - r0, c1 - c0), np.nan)
+        rr0, cc0 = max(r0, 0), max(c0, 0)
+        rr1, cc1 = min(r1, self.a.shape[0]), min(c1, self.a.shape[1])
+        if rr1 > rr0 and cc1 > cc0:
+            out[rr0 - r0:rr1 - r0, cc0 - c0:cc1 - c0] = self.a[rr0:rr1, cc0:cc1]
+        return out, None
+
+
+@pytest.fixture()
+def walk_case(b, tmp_path, monkeypatch):
+    cd = b.CELL_DEG
+    a = np.zeros((5, 14))
+    a[2, :] = 10 + np.arange(14)  # flow runs east along row 2
+    fm = _WalkMosaic(a, cd)
+    (tmp_path / "meta.json").write_text('{"raster_units_per_km2": 1}')
+
+    class _S:
+        CORE_ROOT, CATCHMENT_RASTER_DIR = str(tmp_path), "none"
+
+        @staticmethod
+        def asset_dir(name):
+            return tmp_path
+
+    monkeypatch.setattr(b, "settings", _S)
+    monkeypatch.setattr(b, "Mosaic", lambda files: fm)
+    xy = fm.xy
+    out_u, p_, q_ = b.node_key(*xy(2, 1)), b.node_key(*xy(0, 1)), b.node_key(*xy(0, 3))
+    v0, v1 = b.node_key(*xy(2, 6)), b.node_key(*xy(2, 12))
+    S = pd.DataFrame({"start_node": [out_u, p_, v0], "end_node": [p_, q_, v1],
+                      "geometry": [shapely.LineString([xy(2, 1), xy(0, 1)]), shapely.LineString([xy(0, 1), xy(0, 3)]),
+                                   shapely.LineString([xy(2, 6), xy(2, 12)])],
+                      "mws_uid": ["U", "W", "V"], "order_core": [1.0, 1.0, 2.0], "cat": [1, 2, 3],
+                      "repair": ["", "", ""]})
+    down = [1, -1, -1]
+    outlet_node = {out_u: "U"}
+    g = pd.DataFrame({"uid": ["U", "V", "W"], "downstream": ["V", "", ""], "drainage_km2_raster": [1.0, 100.0, 5.0]})
+    R = pd.DataFrame({"uid": ["U"], "outcome": ["disagree (lines kept)"]})
+    return b, S, down, outlet_node, g, R, (out_u, v0)
+
+
+def test_graph_walk_reroutes_a_wrong_outflow(walk_case):
+    b, S, down, outlet_node, g, R, (out_u, v0) = walk_case
+    N, Sup = b.graph_walk_repair(S, down, outlet_node, g, R)
+    gw = N[N.repair == "graph_walk"]
+    assert len(gw) == 1
+    assert gw.start_node.iloc[0] == out_u and gw.mws_uid.iloc[0] == "U"
+    # joins V's line (at its start here) and supersedes the whole wrong chain l0, l1
+    assert gw.end_node.iloc[0] == v0
+    assert sorted(Sup.cat.tolist()) == [1, 2]
+    assert set(N.cat) >= {3} and not set(N.cat) & {1, 2}
+
+
+def test_graph_walk_stops_the_superseded_chain_at_the_next_outlet(walk_case):
+    b, S, down, outlet_node, g, R, _ = walk_case
+    # the node where l1 starts is another MWS's outlet: l1 is that MWS's way out and must be kept
+    outlet_node = dict(outlet_node, **{S.start_node[1]: "W"})
+    N, Sup = b.graph_walk_repair(S, down, outlet_node, g, R)
+    assert Sup.cat.tolist() == [1]
+    assert 2 in set(N.cat)
+
+
+def test_graph_walk_joins_only_a_line_of_at_least_the_outflow_order(walk_case):
+    b, S, down, outlet_node, g, R, _ = walk_case
+    S = S.copy()
+    S.loc[0, "order_core"] = 3.0  # the outflow is larger than V's only line: no join, lines kept
+    N, Sup = b.graph_walk_repair(S, down, outlet_node, g, R)
+    assert (N.repair == "graph_walk").sum() == 0 and len(Sup) == 0
+
+
+def test_graph_walk_leaves_rivers_above_the_order_limit(walk_case, monkeypatch):
+    b, S, down, outlet_node, g, R, _ = walk_case
+    S = S.copy()
+    S.loc[0, "order_core"] = 7.0
+    monkeypatch.setattr(b, "WALK_MAX_ORDER", 6)
+    N, Sup = b.graph_walk_repair(S, down, outlet_node, g, R)
+    assert (N.repair == "graph_walk").sum() == 0 and len(Sup) == 0
+
+
+def test_graph_walk_passes_through_an_mws_without_lines(walk_case):
+    b, S, down, outlet_node, g, R, (_, v0) = walk_case
+    # the graph says U -> X -> V and X owns no lines: the walk goes on to V
+    g = pd.DataFrame({"uid": ["U", "X", "V", "W"], "downstream": ["X", "V", "", ""],
+                      "drainage_km2_raster": [1.0, 2.0, 100.0, 5.0]})
+    N, Sup = b.graph_walk_repair(S, down, outlet_node, g, R)
+    gw = N[N.repair == "graph_walk"]
+    assert len(gw) == 1 and gw.end_node.iloc[0] == v0
+    assert b.graph_walk_repair.rerouted.hops.iloc[0] == 1
+
+
+def _pit_case(b):
+    # U's lines end at a pit (node E); the graph says U drains to V, whose outlet is B
+    A, E, B, C = "0.0,1.0", "1.0,1.0", "3.0,0.0", "4.0,0.0"
+    S = pd.DataFrame({"start_node": [A, B], "end_node": [E, C], "cat": [1, 2], "order_core": [1.0, 2.0],
+                      "geometry": [shapely.LineString([(0, 1), (1, 1)]), shapely.LineString([(3, 0), (4, 0)])],
+                      "mws_uid": ["U", "V"]})
+    return S, [-1, -1], {A: "U", B: "V"}, (A, E, B)
+
+
+def test_pit_connector_joins_the_line_end_to_the_graph_target(b):
+    S, down, outlet_node, (A, E, B) = _pit_case(b)
+    g = pd.DataFrame({"uid": ["U", "V"], "downstream": ["V", ""], "source": ["graph", ""]})
+    R, C = b.repair(S, down, outlet_node, g)
+    assert R.set_index("uid").outcome.to_dict() == {"U": "connector", "V": "both end"}
+    assert len(C) == 1
+    c = C.iloc[0]
+    assert (c.start_node, c.end_node, c.mws_uid) == (E, B, "U")
+    assert c.geometry.coords[0] == (1.0, 1.0) and c.geometry.coords[-1] == (3.0, 0.0)
+
+
+def test_pit_connector_one_per_pit(b):
+    # a second MWS whose lines end in the same pit gets no second connector
+    S, down, outlet_node, (A, E, B) = _pit_case(b)
+    A2 = "0.0,2.0"
+    S = pd.concat([S, pd.DataFrame({"start_node": [A2], "end_node": [E], "cat": [3], "order_core": [1.0],
+                                    "geometry": [shapely.LineString([(0, 2), (1, 1)])], "mws_uid": ["U2"]})],
+                  ignore_index=True)
+    outlet_node = dict(outlet_node, **{A2: "U2"})
+    g = pd.DataFrame({"uid": ["U", "U2", "V"], "downstream": ["V", "V", ""], "source": ["graph", "graph", ""]})
+    R, C = b.repair(S, [-1, -1, -1], outlet_node, g)
+    assert (R.outcome == "connector").sum() == 2
+    assert len(C) == 1 and C.start_node.iloc[0] == E
+
+
+def test_disagreement_is_kept_and_classified(b):
+    # U's lines reach W, the graph says V: lines kept, classified
+    A, B, Wn = "0.0,0.0", "3.0,0.0", "1.0,1.0"
+    S = pd.DataFrame({"start_node": [A, Wn, B], "end_node": [Wn, "2.0,2.0", "4.0,0.0"], "cat": [1, 2, 3],
+                      "order_core": [1.0, 1.0, 1.0],
+                      "geometry": [shapely.LineString([(0, 0), (1, 1)]), shapely.LineString([(1, 1), (2, 2)]),
+                                   shapely.LineString([(3, 0), (4, 0)])], "mws_uid": ["U", "W", "V"]})
+    g = pd.DataFrame({"uid": ["U", "V", "W"], "downstream": ["V", "", ""], "source": ["", "", ""]})
+    R, C = b.repair(S, [1, -1, -1], {A: "U", B: "V", Wn: "W"}, g)
+    r = R.set_index("uid").loc["U"]
+    assert r.outcome == "disagree (lines kept)" and r.lines_next == "W"
+    assert r.outcome_detail == "lines go to another river"
+    assert len(C) == 0
