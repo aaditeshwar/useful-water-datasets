@@ -31,6 +31,8 @@ Steps (--step; each reuses the previous one's output):
 
     .venv/bin/python derived/drainage_lines/build.py --basin 04            # Krishna (lines, rasters, store)
     .venv/bin/python derived/drainage_lines/build.py --basin 04 --step lines
+    .venv/bin/python derived/drainage_lines/build.py --basin all --step lines   # every basin in turn (resumable)
+    .venv/bin/python derived/drainage_lines/build.py --basin all --step store   # all basins, one store write
     .venv/bin/python derived/drainage_lines/build.py --bbox 83.5,25.0,88.5,26.5 --step lines   # a test box
 
 Outputs (OUT_DIR/assets/drainage_lines/<tag>/, tag = basin_<code>, bbox or india):
@@ -814,8 +816,8 @@ def step_rasters(a, out, win=4096, halo=512):
         f"{stats['edge'] / max(stats['cells'], 1):.1%} (all_touched={touched})")
 
 
-def step_store(a, out):
-    """Per-MWS drainage-line statistics into mws/static, alias dline (plan B1)."""
+def store_stats(out):
+    """Per-MWS drainage-line statistics of one run folder (plan B1): a frame keyed by mws_id."""
     import geopandas as gpd
     S = gpd.read_parquet(out / "lines.parquet", columns=["mws_uid", "strahler", "shreve", "length_km", "repair",
                                                           "start_node", "end_node", "geometry"])
@@ -845,7 +847,31 @@ def step_store(a, out):
         if "lines_next_after" in R:
             via = set(R.loc[R.lines_next_after == R.target, "uid"])
             agg.loc[agg.index.isin(via) & ~agg.reaches_graph_next, "outlet_outcome"] = "agree_via_outlet"
-    agg = agg.reset_index().rename(columns={"mws_uid": "mws_id"})
+    return agg.reset_index().rename(columns={"mws_uid": "mws_id"})
+
+
+def step_store(a, out, folders=None):
+    """Write the per-MWS statistics into mws/static, alias dline. One run folder, or (pan-India, plan B5) every
+    basin's folder in ONE write. WHY one write: the store keeps a file per tehsil and a write replaces the alias's
+    columns in the whole file, so writing basin after basin would blank the first basin's values in every tehsil
+    that two basins share."""
+    if folders:
+        parts = []
+        for f in folders:
+            if (f / "lines.parquet").exists():
+                parts.append(store_stats(f).assign(_basin=f.name))
+            else:
+                log(f"store: {f.name} has no lines.parquet, left out")
+        agg = pd.concat(parts, ignore_index=True)
+        dup = agg.mws_id.duplicated(keep=False)
+        if dup.any():  # an MWS owned by lines of two basins' runs: keep the run that gives it more line length
+            log(f"store: {agg.mws_id[dup].nunique()} MWS appear in two basins' runs; the one with more line length kept")
+            agg = agg.sort_values("line_length_km", ascending=False).drop_duplicates("mws_id")
+        log(f"store: {len(parts)} basins, {len(agg):,} MWS; per basin: "
+            f"{json.dumps(agg.groupby('_basin').size().to_dict())}")
+        agg = agg.drop(columns="_basin")
+    else:
+        agg = store_stats(out)
     units = {"line_length_km": "km", "drainage_density_km_km2": "km/km2", "main_stem_km": "km", "rerouted_km": "km",
              "superseded_km": "km", "max_order": "Strahler", "outlet_order": "Strahler", "n_outlet_lines": "count"}
     notes = {"outlet_outcome": "agree: the MWS's lines flow into the graph's downstream MWS; agree_via_outlet: they "
@@ -894,6 +920,41 @@ def per_mws_stats(S):
     return agg
 
 
+def all_basins(a):
+    """Pan-India (plan B5): the lines step basin by basin, each in its own process and folder, then one store write.
+    WHY per basin: stream orders are only valid on whole basins, and a basin is the largest unit that fits in memory;
+    WHY its own process: a basin that fails (or runs out of memory) is logged and does not stop the others, and a
+    rerun skips the basins already done (--force redoes them). MWS without a basin code are in no basin's run."""
+    import subprocess
+    import sys
+    g = pd.read_parquet(settings.asset_dir("mws_connectivity") / "mws_connectivity.parquet", columns=["uid", "bacode"])
+    codes = sorted(c for c in g.bacode.dropna().astype(str).unique() if c and c.lower() != "nan")
+    log(f"all basins: {len(codes)} codes, {int(g.bacode.notna().sum()):,} MWS with a basin code, "
+        f"{int(g.bacode.isna().sum()):,} without (not run)")
+    root = settings.asset_dir("drainage_lines")
+    t0, done = time.time(), []
+    for c in codes:
+        out = root / f"basin_{c}{a.tag}"
+        if a.step in ("lines", "all"):
+            if (out / "lines.parquet").exists() and not a.force:
+                log(f"basin {c}: lines exist, skipped")
+            else:
+                t1 = time.time()
+                cmd = [sys.executable, str(Path(__file__).resolve()), "--basin", c, "--step", "lines",
+                       "--walk-max-order", str(a.walk_max_order)] + (["--tag", a.tag] if a.tag else []) \
+                    + (["--no-graph-walk"] if a.no_graph_walk else [])
+                r = subprocess.run(cmd, capture_output=True, text=True)
+                tail = (r.stdout or "").strip().splitlines()[-1:] + (r.stderr or "").strip().splitlines()[-2:]
+                log(f"basin {c}: {'ok' if r.returncode == 0 else 'FAILED ' + str(r.returncode)} "
+                    f"({int((g.bacode.astype(str) == c).sum()):,} MWS, {time.time() - t1:.0f}s) {' | '.join(tail)[:300]}")
+        if (out / "lines.parquet").exists():
+            done.append(out)
+    if a.step in ("store", "all") and done:
+        step_store(a, root, folders=done)
+    log(f"all basins done: {len(done)} of {len(codes)} with lines ({time.time() - t0:.0f}s)")
+    (root / f"summary_all_basins{a.tag}.txt").write_text("\n".join(LOG) + "\n")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--basin")
@@ -903,7 +964,10 @@ def main():
     ap.add_argument("--tag", default="", help="suffix for the output folder, e.g. _nowalk")
     ap.add_argument("--walk-max-order", type=int, default=6,
                     help="reroute only outlets whose outflow line has CoRE order at most this (default 6: CoRE's lines kept on larger rivers; 0 = all)")
+    ap.add_argument("--force", action="store_true", help="with --basin all: redo basins whose lines exist")
     a = ap.parse_args()
+    if a.basin == "all":
+        return all_basins(a)
     tag = f"basin_{a.basin}" if a.basin else ("bbox_" + "_".join(f"{v:g}" for v in a.bbox) if a.bbox else "india")
     global WALK_MAX_ORDER
     WALK_MAX_ORDER = a.walk_max_order
