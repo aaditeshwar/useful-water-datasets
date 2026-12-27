@@ -56,6 +56,13 @@ Outputs in `OUT_DIR/assets/drainage_lines/<tag>/` (tag = `basin_<code>`, bbox or
 
 ## Results (25 December 2026)
 
+- **Pan-India (27 Dec 2026; `--basin all`, 24 basins, 100 minutes on one core, none failed):** 226,890 MWS in the
+  `dline` store (4,943 tehsil files), of the 240,061 MWS that carry a basin code; the other 13,171 own no line.
+  Outlets whose lines reach the graph's next MWS: 180,836 directly and 4,904 through another outlet the graph routes
+  into it (82% of the stored MWS); 35,902 disagree with the graph; 2,885 where lines and graph both end; 1,573 whose
+  target has no outlet on a line; 647 without an outlet. The Ganga (2A: 65,611 MWS) took 23 minutes and 12 GB.
+  Not covered: the 19,400 routed MWS without a basin code (STATUS, issue 2). The store is written once for all
+  basins, because a write replaces the dataset's columns in a whole tehsil file and tehsils are shared by basins.
 - **Krishna (basin 04):** 19,789 MWS in the store. Outlets whose lines reach the graph's next MWS: 15,818 directly,
   503 through an outlet the graph routes into it; 3,181 still disagree (mostly large rivers left to CoRE's lines,
   and walks that pass the next outlet without meeting its lines); 164 whose graph target has no outlet on a line;

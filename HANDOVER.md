@@ -148,7 +148,7 @@ sh scripts/run_bg.sh dlines_YYYYMMDD '.venv/bin/python derived/drainage_lines/bu
 ```
 
 The stream-order and distance rasters are not delivered until flow directions come from SRTM 1″ (the catchment raster
-alone leaves flats and pits); pan-India lines and stats run basin by basin.
+alone leaves flats and pits); pan-India lines and stats run basin by basin (`build.py --basin all`; done 27 Dec, 226,890 MWS in the store).
 
 ## 6. Publishing
 
