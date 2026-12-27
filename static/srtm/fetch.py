@@ -44,6 +44,7 @@ def aws(a):
     tiles = [f"{'N' if la >= 0 else 'S'}{abs(la):02d}{'E' if lo >= 0 else 'W'}{abs(lo):03d}"
              for la in range(math.floor(s_), math.ceil(n)) for lo in range(math.floor(w), math.ceil(e))]
     d = settings.raw_dir("external/srtm_skadi", a.sample)
+    d.mkdir(parents=True, exist_ok=True)
     nasa = settings.raw_dir("external/srtmgl1", a.sample)
     print(f"{len(tiles)} tiles in box {[w, s_, e, n]}", flush=True)
     got = kept = sea = 0
