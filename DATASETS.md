@@ -22,7 +22,7 @@ ones and can be published. Cite each source as listed.
 | `static/sugarcane` | Sugarcane 10 m, 2019–2022 [9] | CC BY 4.0 (Zenodo record) | static |
 | `static/mi6` | 6th Minor Irrigation Census 2017-18 [10] | data.gov.in: Government Open Data Licence – India | static (next census) |
 | `static/cgwb` | CGWB Dynamic Ground Water Resources, 2022–2025 [11] | Government publication; treated as open | each new assessment (yearly) |
-| `static/fao_gmia` | FAO AQUASTAT district irrigated area by water source, India, about 2001 [12] | FAO open data (CC BY 4.0 where not stated otherwise; cite AQUASTAT / Siebert et al. 2013) | static |
+| `static/fao_gmia` | FAO AQUASTAT district irrigated area by water source, India, about 2001 [12] | FAO terms of use apply; the country page states no licence (to check before publishing); cite FAO AQUASTAT | static |
 | `dynamic/cwc_discharge` | CWC daily discharge via India-WRIS [2] | Hydro-Meteorological Data Dissemination Policy 2018 (unclassified basins public); treated as open | monthly |
 | `dynamic/grrr` | Google Runoff Reanalysis & Reforecast [4] | CC BY 4.0 | each model run (a few a year) |
 | `dynamic/jaldoot` | Jaldoot well levels, May and October [6] | public portal; treated as open; personal fields removed | twice a year |
