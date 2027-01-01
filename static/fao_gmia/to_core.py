@@ -27,7 +27,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 from common import settings, store  # noqa: E402
 
-STATE = {"orissa": "odisha", "uttaranchal": "uttarakhand", "pondicherry": "puducherry",
+STATE = {"chhatisgarh": "chhattisgarh", "orissa": "odisha", "uttaranchal": "uttarakhand", "pondicherry": "puducherry",
          "andaman_nicobar": "andaman_and_nicobar_islands", "jammu_kashmir": "jammu_and_kashmir",
          "dadra_nagar_haveli": "dadra_and_nagar_haveli", "daman_diu": "daman_and_diu"}
 SOURCE = "FAO AQUASTAT Global Map of Irrigation Areas v5, India district table (about 2001)"
