@@ -22,6 +22,7 @@ ones and can be published. Cite each source as listed.
 | `static/sugarcane` | Sugarcane 10 m, 2019–2022 [9] | CC BY 4.0 (Zenodo record) | static |
 | `static/mi6` | 6th Minor Irrigation Census 2017-18 [10] | data.gov.in: Government Open Data Licence – India | static (next census) |
 | `static/cgwb` | CGWB Dynamic Ground Water Resources, 2022–2025 [11] | Government publication; treated as open | each new assessment (yearly) |
+| `static/fao_gmia` | FAO AQUASTAT district irrigated area by water source, India, about 2001 [12] | FAO open data (CC BY 4.0 where not stated otherwise; cite AQUASTAT / Siebert et al. 2013) | static |
 | `dynamic/cwc_discharge` | CWC daily discharge via India-WRIS [2] | Hydro-Meteorological Data Dissemination Policy 2018 (unclassified basins public); treated as open | monthly |
 | `dynamic/grrr` | Google Runoff Reanalysis & Reforecast [4] | CC BY 4.0 | each model run (a few a year) |
 | `dynamic/jaldoot` | Jaldoot well levels, May and October [6] | public portal; treated as open; personal fields removed | twice a year |
@@ -242,3 +243,42 @@ coordinates. Per-well tables exist from 2024.
 - counts, and `share_integer`.
 
 Wells are placed by point in polygon.
+
+---
+
+## static/fao_gmia: district irrigated area by water source [12]
+
+**Why.** To place canal water. CoRE's canal layer holds canal lines only: its command-area and discharge fields are
+empty for all 236 Uttar Pradesh canals. The Minor Irrigation census marks a village as lying in a major or medium
+command for only 4 to 6% of the Gomti and middle Ganga area, far too few. In the groundwater model, recharge from
+canals placed along the canal lines could not replace rain recharge (1 January 2027). The surface-water share of each
+district's irrigated area says where canal water is applied, and so where its seepage and return flow belong.
+
+**Source.** FAO AQUASTAT, Global Map of Irrigation Areas v5, country page for India:
+https://www.fao.org/aquastat/en/geospatial-information/global-maps-irrigated-areas/irrigation-by-country/country/IND
+(one Excel file, `IND-gmia.xls`, in FAO's storage bucket; no login). FAO built it from the Agricultural Census
+2000/01, the Input Survey 2001/02 and the Minor Irrigation Census; Bihar and Jharkhand from state figures of 1993-94.
+
+**Asset.** `out/assets/fao_gmia/gmia_india_district.csv` (581 districts: area equipped for irrigation in total, with
+groundwater and with surface water; area actually irrigated; the two shares) and `gmia_india_state.csv`.
+
+**Store.** `mws/static`, alias `gmia`: `sw_share`, `gw_share`, `aei_ha_district`, `aai_ha_district`, `district`
+(FAO's name) and `match`. These are district figures copied to every MWS of the district, not MWS measurements.
+
+**Limits.**
+- The reference year is about 2001 and the boundaries are of that time. A district formed later takes its parent's
+  row (`match = child`; `config/fao_gmia_district_alias.csv`), which assumes the parent's shares hold in the part
+  that was split off.
+- "Surface water" includes tanks and lift from rivers, not canals alone.
+- Area, not volume: it does not say how much water a canal delivers.
+- FAO's sheet lists Goa twice in the state table and misspells some districts; names are kept as FAO gives them.
+
+**Update.** Static. A newer source with canals as a separate class would replace it: see the candidates below.
+
+## Candidates not yet fetched
+
+| Dataset | What it would add | Status (1 January 2027) |
+|---|---|---|
+| ICRISAT District Level Database (https://data.icrisat.org/dld/), source-wise irrigated area | Net area irrigated by canals, tanks, tube wells and other wells, by district and year, 1966 to about 2017-20 | The site did not answer from the NFS machine or the cloud (connection closed, timeout). Dataverse record: https://doi.org/10.21421/D2/XFB1BZ |
+| India-WRIS command boundaries | Polygons of major and medium project commands | Listed among the WRIS layers; download route not yet checked |
+| India Data Portal, "Sources of Irrigation" | District irrigated area by source (canals, wells, other) for selected years | Seen in a search result only; host not approved |

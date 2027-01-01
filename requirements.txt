@@ -12,6 +12,7 @@ pdfplumber>=0.10
 pypdfium2>=4
 rapidfuzz>=3
 lxml>=4.9
+xlrd>=2.0          # FAO GMIA district table (.xls), static/fao_gmia
 cryptography>=41   # India-WRIS certificate repair (dynamic/cwc_discharge)
 # tests
 pytest>=7

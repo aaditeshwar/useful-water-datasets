@@ -1,0 +1,25 @@
+# FAO GMIA (about 2001 boundaries) district name -> today's district slug(s) in CoRE's tehsil table, within a state.
+# One row per target. A district formed later takes the row of the district it was carved from (its parent's shares):
+# marked "child". Spelling slips in the FAO file are marked "spelling". Add rows as new basins need them.
+state_slug,gmia_district,core_district_slug,kind
+uttar_pradesh,Faizabad,ayodhya,renamed
+uttar_pradesh,Allahabad,prayagraj,renamed
+uttar_pradesh,Kandur Nagar (Urban),kanpur_nagar,spelling
+uttar_pradesh,Kanpur Dehat (Rural),kanpur_dehat,spelling
+uttar_pradesh,Kanauj,kannauj,spelling
+uttar_pradesh,Sant Ravidas Nagar,bhadohi,renamed
+uttar_pradesh,Gautam Budh Nagar,gautam_buddha_nagar,spelling
+uttar_pradesh,Hathras (Mahamayanagar),hathras,spelling
+uttar_pradesh,Partapgarh,pratapgarh,spelling
+uttar_pradesh,Raibareli,rae_bareli,spelling
+uttar_pradesh,Raibareli,raebareli,spelling
+uttar_pradesh,Bulandshahar,bulandshahr,spelling
+uttar_pradesh,Sultanpur,amethi,child
+uttar_pradesh,Ghaziabad,hapur,child
+uttar_pradesh,Etah,kasganj,child
+rajasthan,Daulpur,dholpur,spelling
+rajasthan,Daulpur,dhaulpur,spelling
+haryana,Gurgaon,gurugram,renamed
+haryana,Gurgaon,nuh,child
+haryana,Gurgaon,mewat,child
+haryana,Faridabad,palwal,child
