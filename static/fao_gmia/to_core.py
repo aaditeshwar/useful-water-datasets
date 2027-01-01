@@ -14,7 +14,7 @@ Matching, within a state: the slug of FAO's name against CoRE's district slug; t
 fuzzy match of at least 90. Districts still unmatched are listed and their MWS are left out: nothing is guessed.
 State names of 2001 are mapped to today's (Orissa, Uttaranchal, Pondicherry).
 
-    .venv/bin/python static/fao_gmia/to_core.py [--asset <gmia_india_district.csv>] [--dry-run]
+    .venv/bin/python static/fao_gmia/to_core.py [--asset <gmia_india_district.csv>] [--dry-run] [--csv <file>]
 """
 import argparse
 import sys
@@ -63,6 +63,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--asset", default=None)
     ap.add_argument("--dry-run", action="store_true", help="match and report, write nothing")
+    ap.add_argument("--csv", default=None, help="also write one row per MWS (mws_id, sw_share, gw_share, district, match) "
+                                                "to this path; an MWS in two districts gets the mean of their shares")
     a = ap.parse_args()
     f = Path(a.asset or settings.ASSETS / "fao_gmia" / "gmia_india_district.csv")
     if not f.exists():
@@ -81,6 +83,12 @@ def main():
     df = pd.DataFrame({"mws_id": df.mws_id, "sw_share": df.sw_share.round(4), "gw_share": df.gw_share.round(4),
                        "aei_ha_district": df.aei_ha.round(0), "aai_ha_district": df.aai_ha.round(0),
                        "district": df.district_gmia, "match": df.match, "_s": df.state, "_d": df.district, "_t": df.tehsil})
+    if a.csv:
+        one = df.groupby("mws_id").agg(sw_share=("sw_share", "mean"), gw_share=("gw_share", "mean"),
+                                       district=("district", "first"), match=("match", "first")).reset_index()
+        Path(a.csv).parent.mkdir(parents=True, exist_ok=True)
+        one.to_csv(a.csv, index=False)
+        print(f"wrote {len(one)} MWS rows to {a.csv}")
     if a.dry_run:
         print(df.drop(columns=["_s", "_d", "_t"]).describe(include="all").T.head(8))
         return
